@@ -1,0 +1,20 @@
+# --- Raw data: do NOT commit (large, and MCOS .mat objects) ---------------
+data/**
+!data/.gitkeep
+
+# --- Generated results ----------------------------------------------------
+results/**
+!results/.gitkeep
+
+# --- MATLAB cruft ---------------------------------------------------------
+*.asv
+*.m~
+*.mex*
+slprj/
+octave-workspace
+
+# --- OS / editor ----------------------------------------------------------
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
