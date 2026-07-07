@@ -1,12 +1,11 @@
-function tobii_ts = loadTobiiTimestamps(gazePath, tableVar, colName)
-%LOADTOBIITIMESTAMPS  Load movie-frame Tobii timestamps for one movie.
+function tobii_ts = loadTobiiTimestamps(logPath, tableVar, colName)
+%LOADTOBIITIMESTAMPS  Load movie-frame Tobii timestamps from a log file.
 %
-%   tobii_ts = loadTobiiTimestamps(gazePath)
-%   tobii_ts = loadTobiiTimestamps(gazePath, tableVar, colName)
+%   tobii_ts = loadTobiiTimestamps(logPath)
+%   tobii_ts = loadTobiiTimestamps(logPath, tableVar, colName)
 %
 %   Returns the per-frame Tobii SYSTEM-clock timestamps (microseconds), in the
-%   same clock as GazeData.SystemTimeStamp. The values are read from the timing
-%   table in the matching '*_log.mat':
+%   same clock as GazeData.SystemTimeStamp, read from the timing table:
 %
 %       log.<tableVar>.<colName>     default: timing.TOBII_system_time
 %
@@ -15,45 +14,37 @@ function tobii_ts = loadTobiiTimestamps(gazePath, tableVar, colName)
 %   preprocessForClusterFix starts the crop 0.2 s before it.
 %
 %   INPUTS
-%     gazePath : path to '*_gazedata.mat'. The log path is derived by
-%                replacing '_gazedata.mat' with '_log.mat'.
+%     logPath  : full path to the '*_log.mat' file.
 %     tableVar : (optional) timing-table variable name. Default 'timing'.
 %     colName  : (optional) timestamp column name. Default 'TOBII_system_time'.
 
 if nargin < 2 || isempty(tableVar), tableVar = 'timing';            end
 if nargin < 3 || isempty(colName),  colName  = 'TOBII_system_time'; end
 
-% Candidate files: matching _log.mat, then the gaze file itself
-logPath = regexprep(gazePath, '_gazedata\.mat$', '_log.mat');
-candidates = unique({logPath, gazePath}, 'stable');
+if exist(logPath, 'file') ~= 2
+    error('loadTobiiTimestamps:noLog', 'Log file not found: %s', logPath);
+end
 
-raw = [];
-for c = 1:numel(candidates)
-    f = candidates{c};
-    if exist(f, 'file') ~= 2, continue; end
-    vars = who('-file', f);
-    if ~ismember(tableVar, vars), continue; end
+vars = who('-file', logPath);
+if ~ismember(tableVar, vars)
+    error('loadTobiiTimestamps:notFound', ...
+        'Variable "%s" not in %s. Contains: %s', ...
+        tableVar, logPath, strjoin(vars, ', '));
+end
 
-    S = load(f, tableVar);
-    T = S.(tableVar);
-    if istable(T)
-        if ~ismember(colName, T.Properties.VariableNames)
-            error('loadTobiiTimestamps:noColumn', ...
-                'Table "%s" in %s has no column "%s". Columns: %s', ...
-                tableVar, f, colName, strjoin(T.Properties.VariableNames, ', '));
-        end
-        raw = T.(colName);
-    else
-        raw = T;   % allow a plain numeric vector fallback
+S = load(logPath, tableVar);
+T = S.(tableVar);
+if istable(T)
+    if ~ismember(colName, T.Properties.VariableNames)
+        error('loadTobiiTimestamps:noColumn', ...
+            'Table "%s" has no column "%s". Columns: %s', ...
+            tableVar, colName, strjoin(T.Properties.VariableNames, ', '));
     end
-    break;
+    raw = T.(colName);
+else
+    raw = T;   % allow a plain numeric vector fallback
 end
 
-if isempty(raw)
-    listAvailable(candidates, tableVar);
-end
-
-% Clean: numeric column, drop NaNs, sort
 raw = double(raw(:));
 tobii_ts = sort(raw(~isnan(raw)));
 
@@ -62,20 +53,4 @@ if isempty(tobii_ts)
         'Column "%s" contained no valid (non-NaN) timestamps.', colName);
 end
 
-end
-
-% -------------------------------------------------------------------------
-function listAvailable(candidates, tableVar)
-msg = sprintf('Could not find variable "%s" in any of:\n', tableVar);
-for c = 1:numel(candidates)
-    f = candidates{c};
-    if exist(f,'file') == 2
-        vars = who('-file', f);
-        msg = [msg sprintf('  %s\n    contains: %s\n', f, strjoin(vars, ', '))]; %#ok<AGROW>
-    else
-        msg = [msg sprintf('  %s  (missing)\n', f)]; %#ok<AGROW>
-    end
-end
-msg = [msg 'Pass the correct names via loadTobiiTimestamps(gazePath, tableVar, colName).'];
-error('loadTobiiTimestamps:notFound', '%s', msg);
 end
