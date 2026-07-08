@@ -1,14 +1,16 @@
-function fig = qcPlotFixations(ct, clean, fs, tobii_ts, savePath, titleStr)
+function fig = qcPlotFixations(ct, clean, fs, tobii_ts, savePath, titleStr, screenW, screenH)
 %QCPLOTFIXATIONS  Quality-control overlay for one movie's fixation/saccade run.
 %
-%   fig = qcPlotFixations(ct, clean, fs, tobii_ts, savePath, titleStr)
+%   fig = qcPlotFixations(ct, clean, fs, tobii_ts, savePath, titleStr, screenW, screenH)
 %
 %   Top panel : x(t) and y(t) with fixations (green), saccades (red) and
 %               blink/interpolated regions (grey) shaded. Time is in seconds
 %               relative to movie onset (t=0 at tobii_ts(1)); the pre-stimulus
 %               crop appears as negative time.
 %   Bottom    : spatial scanpath -- gaze trace with fixations as circles sized
-%               by duration and numbered in temporal order.
+%               by duration and numbered in temporal order. The screen box is
+%               drawn and the axis pinned to [0 screenW] x [0 screenH] (16:9,
+%               so no 'axis equal'); out-of-bounds fixations sit outside the box.
 %
 %   INPUTS
 %     ct       : cleanTable from preprocessForClusterFix (x_proc, y_proc,
@@ -19,9 +21,13 @@ function fig = qcPlotFixations(ct, clean, fs, tobii_ts, savePath, titleStr)
 %     tobii_ts : movie-frame timestamps (us); tobii_ts(1) defines t=0.
 %     savePath : (optional) path to save a PNG. '' or omitted -> no save.
 %     titleStr : (optional) figure title (e.g. subject/block/movie).
+%     screenW  : (optional) screen width  in px (default 1920).
+%     screenH  : (optional) screen height in px (default 1080).
 
 if nargin < 5, savePath = ''; end
 if nargin < 6, titleStr = ''; end
+if nargin < 7 || isempty(screenW), screenW = 1920; end
+if nargin < 8 || isempty(screenH), screenH = 1080; end
 
 t   = (double(ct.timestamp) - tobii_ts(1)) / 1e6;   % seconds, 0 = movie onset
 x   = ct.x_proc;
@@ -83,10 +89,15 @@ if F > 0
     cb = colorbar(ax2); cb.Label.String = 'fixation order';
     colormap(ax2, parula);
 end
+% Draw the screen rectangle and pin the axis to it (16:9, not square, so no
+% 'axis equal'). Points outside the box would be visibly out of bounds.
+rectangle(ax2, 'Position',[0 0 screenW screenH], ...
+    'EdgeColor',[0.3 0.3 0.3], 'LineStyle','--');
 axis(ax2,'ij');                 % screen coords: y down
+xlim(ax2, [0 screenW]); ylim(ax2, [0 screenH]);
 xlabel(ax2,'x'); ylabel(ax2,'y');
 title(ax2, sprintf('%d fixations (circle size ~ duration)', F));
-axis(ax2,'equal'); grid(ax2,'on'); hold(ax2,'off');
+grid(ax2,'on'); hold(ax2,'off');
 
 % ===== Save ===============================================================
 if ~isempty(savePath)

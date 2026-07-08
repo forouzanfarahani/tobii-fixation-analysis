@@ -121,7 +121,8 @@ writetable(events, fullfile(opt.OutDir, [name '_events.csv']));
 if opt.MakeQCPlot
     pngPath = fullfile(opt.OutDir, [name '_QC.png']);
     try
-        qcPlotFixations(cleanTable, clean, fs, tobii_ts, pngPath, name);
+        qcPlotFixations(cleanTable, clean, fs, tobii_ts, pngPath, name, ...
+                        opt.ScreenWidth, opt.ScreenHeight);
         out.qcPlot = pngPath;
         close(gcf);
     catch ME
