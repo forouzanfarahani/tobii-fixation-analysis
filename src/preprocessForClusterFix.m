@@ -32,6 +32,9 @@ function [eyedat, blink_mask, cleanTable] = preprocessForClusterFix(rawTable, to
 %     'MaxInterpMs'      100    gaps >= this are flagged as blinks (ms)
 %     'BlinkMarginMs'    0      also flag this much real data on each side of
 %                               a long gap (eyelid artifact, ms)
+%     'FillMethod'       'pchip' interior-gap interpolation method (passed to
+%                               interp1). 'pchip' matches ClusterFix's internal
+%                               fillmissing exactly; 'linear' is also common.
 %     'ToDVA'            false  convert pixels -> degrees of visual angle
 %     'ScreenWidthMM'    508    from log: cfg.disp.width
 %     'ScreenHeightMM'   285    from log: cfg.disp.height
@@ -66,6 +69,7 @@ p.addParameter('PostStim', 0);
 p.addParameter('SampleRate', 120);
 p.addParameter('MaxInterpMs', 100);
 p.addParameter('BlinkMarginMs', 0);
+p.addParameter('FillMethod', 'pchip');   % interior-gap interpolation, matches ClusterFix
 p.addParameter('ToDVA', false);
 p.addParameter('ScreenWidthMM', 508);
 p.addParameter('ScreenHeightMM', 285);
@@ -146,18 +150,20 @@ if ~isempty(opt.BlinkOnsetOffset)
 end
 
 % ---- 4. Interpolate -------------------------------------------------------
-% Interior gaps (short AND long) -> linear interpolation from valid samples.
-% Leading/trailing gaps -> nearest-valid hold (already flagged in blink).
+% Interior gaps (short AND long) -> interpolation from valid samples, using
+% the SAME method as ClusterFix (pchip) so fills are identical to what
+% ClusterFix's internal fillmissing would compute. Leading/trailing gaps ->
+% nearest-valid hold (already flagged in blink).
 valid = ~missing;
 idx   = (1:n).';
 interiorMissing = missing;
-% exclude leading/trailing runs from linear interp (no anchor on one side)
+% exclude leading/trailing runs from interp (no anchor on one side)
 for i = find(isEdge(:)')
     interiorMissing(runStart(i):runEnd(i)) = false;
 end
 if any(interiorMissing)
-    x(interiorMissing) = interp1(idx(valid), x(valid), idx(interiorMissing), 'linear');
-    y(interiorMissing) = interp1(idx(valid), y(valid), idx(interiorMissing), 'linear');
+    x(interiorMissing) = interp1(idx(valid), x(valid), idx(interiorMissing), opt.FillMethod);
+    y(interiorMissing) = interp1(idx(valid), y(valid), idx(interiorMissing), opt.FillMethod);
 end
 % hold-fill any remaining edge NaNs
 x = fillmissing(x, 'nearest');
