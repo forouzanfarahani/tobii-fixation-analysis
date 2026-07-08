@@ -97,6 +97,9 @@ fixstats    = fixstatsAll{1};
 xy    = [cleanTable.x_proc, cleanTable.y_proc].';
 clean = cleanEventsByBlink(fixstats, blink_mask, xy, 1/fs);
 
+% ---- 5b. Tidy events table with real timing ------------------------------
+events = eventsToTable(cleanTable, clean, tobii_ts, fs);
+
 % ---- 6. Assemble + save --------------------------------------------------
 out = struct();
 out.rawTable   = rawTable;
@@ -104,12 +107,14 @@ out.cleanTable = cleanTable;
 out.blink_mask = blink_mask;
 out.fixstats   = fixstats;
 out.clean      = clean;
+out.events     = events;
 out.tobii_ts   = tobii_ts;
 out.params     = opt;
 out.qcPlot     = '';
 out.status     = 'ok';
 
 save(resultPath, '-struct', 'out');
+writetable(events, fullfile(opt.OutDir, [name '_events.csv']));
 
 % ---- 7. QC plot ----------------------------------------------------------
 if opt.MakeQCPlot
