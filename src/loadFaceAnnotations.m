@@ -19,7 +19,22 @@ function [frameMap, annoRes, nBoxes] = loadFaceAnnotations(csvPath)
 
 T = readtable(csvPath, 'Delimiter', ',', 'TextType', 'string');
 
-frameNum = str2double(extractBetween(T.filename, "frame_", ".jpg"));
+% Frame number from the filename ('..frame_N..'), robust to extension/type.
+if ~ismember('filename', T.Properties.VariableNames)
+    error('loadFaceAnnotations:noFilename', ...
+        'No "filename" column. Columns: %s', strjoin(T.Properties.VariableNames, ', '));
+end
+fnames = cellstr(string(T.filename));
+frameNum = nan(numel(fnames), 1);
+for i = 1:numel(fnames)
+    m = regexp(fnames{i}, 'frame[_-]?(\d+)', 'tokens', 'once');
+    if ~isempty(m), frameNum(i) = str2double(m{1}); end
+end
+if all(isnan(frameNum))
+    error('loadFaceAnnotations:frameParse', ...
+        ['Could not parse a frame number from filenames. Example: "%s". ' ...
+         'Expected something like "frame_123.jpg".'], fnames{1});
+end
 
 frameMap = containers.Map('KeyType', 'double', 'ValueType', 'any');
 annoRes  = [0 0];
@@ -27,6 +42,7 @@ nBoxes   = 0;
 
 for i = 1:height(T)
     f = frameNum(i);
+    if isnan(f), continue; end
     if ~isKey(frameMap, f), frameMap(f) = zeros(0,4); end
 
     sa = strtrim(T.region_shape_attributes(i));
