@@ -27,7 +27,10 @@ function [eyedat, blink_mask, cleanTable] = preprocessForClusterFix(rawTable, to
 %
 %   NAME-VALUE OPTIONS (defaults)
 %     'PreStim'          0.2    seconds kept before tobii_ts(1)
-%     'PostStim'         0      seconds kept after tobii_ts(end)
+%     'PostStim'         0      seconds kept after the movie end
+%     'MovieDurationS'   NaN    if set, crop end = onset + duration (robust to
+%                               the ~1 Hz TOBII_system_time logging). If NaN,
+%                               falls back to tobii_ts(end).
 %     'SampleRate'       120    Hz
 %     'MaxInterpMs'      100    gaps >= this are flagged as blinks (ms)
 %     'BlinkMarginMs'    0      also flag this much real data on each side of
@@ -66,6 +69,7 @@ function [eyedat, blink_mask, cleanTable] = preprocessForClusterFix(rawTable, to
 p = inputParser;
 p.addParameter('PreStim', 0.2);
 p.addParameter('PostStim', 0);
+p.addParameter('MovieDurationS', NaN);   % if set, crop end = onset + duration
 p.addParameter('SampleRate', 120);
 p.addParameter('MaxInterpMs', 100);
 p.addParameter('BlinkMarginMs', 0);
@@ -81,10 +85,19 @@ p.parse(varargin{:});
 opt = p.Results;
 fs = opt.SampleRate;
 
-% ---- 1. Crop to [tobii_ts(1) - PreStim, tobii_ts(end) + PostStim] ---------
+% ---- 1. Crop window -------------------------------------------------------
+% Start: PreStim before movie onset (first Tobii timestamp = frame 1).
+% End:   onset + movie duration when known, since tobii_ts(end) is only the
+%        last ~1 Hz trigger frame and can fall up to ~1 s short of the movie
+%        end. Falls back to tobii_ts(end) if no duration is given.
 tobii_ts = double(tobii_ts(:));
-t_start = tobii_ts(1)   - opt.PreStim  * 1e6;   % microseconds
-t_end   = tobii_ts(end) + opt.PostStim * 1e6;
+onset   = tobii_ts(1);
+t_start = onset - opt.PreStim * 1e6;   % microseconds
+if isfinite(opt.MovieDurationS)
+    t_end = onset + opt.MovieDurationS * 1e6 + opt.PostStim * 1e6;
+else
+    t_end = tobii_ts(end) + opt.PostStim * 1e6;
+end
 
 ts = double(rawTable.timestamp);
 keep = ts >= t_start & ts <= t_end;

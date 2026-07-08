@@ -84,10 +84,11 @@ end
 rawTable = gazeDataToTable(gazePath, opt.ScreenWidth, opt.ScreenHeight);
 
 % ---- 2. Timestamps -------------------------------------------------------
-tobii_ts = loadTobiiTimestamps(logPath, opt.TobiiTableVar, opt.TobiiTimeCol);
+[tobii_ts, movie_dur_s] = loadTobiiTimestamps(logPath, opt.TobiiTableVar, opt.TobiiTimeCol);
 
 % ---- 3. Preprocess -------------------------------------------------------
-[eyedat, blink_mask, cleanTable] = preprocessForClusterFix(rawTable, tobii_ts, ppArgs{:});
+[eyedat, blink_mask, cleanTable] = preprocessForClusterFix(rawTable, tobii_ts, ...
+    'MovieDurationS', movie_dur_s, ppArgs{:});
 
 % ---- 4. ClusterFix -------------------------------------------------------
 fixstatsAll = ClusterFix(eyedat, 1/fs);
