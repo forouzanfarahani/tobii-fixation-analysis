@@ -21,13 +21,30 @@ function [fixTable, summary] = categorizeFixationsFace(fixPath, facePath, logPat
 %     'MovieSize'   []         [w h] movie px; [] -> read cfg.movie.width/height
 %     'FrameRate'   []         movie fps;   [] -> read cfg.movie.fps
 %     'QCFrames'    3          number of face-containing frames to plot (0=off)
+%     'AmbiguousBufferPx' 25   |dist to nearest box edge| <= this -> ambiguous
 %     'OutDir'      ''         if set, save table (.mat/.csv) and QC png here
 %
 %   OUTPUTS
-%     fixTable : per-fixation table (onset_s, dur_ms, x, y, frame, on_face,
-%                in_movie). in_movie=false for fixations outside the movie
-%                time span (excluded from summary).
-%     summary  : struct with counts and proportions (by count and by time).
+%     fixTable : per-fixation table with columns:
+%                  sub_id, exp_id            identifiers (for pooling later)
+%                  onset_s                   onset relative to movie onset (s)
+%                  dur_ms                    duration (ms)
+%                  start_tobii_us,end_tobii_us  absolute Tobii time (us) --
+%                                            the bridge to the neural clock
+%                  x, y                      fixation mean position (screen px)
+%                  frame                     movie frame at fixation midpoint
+%                  on_face                   in a face box (+Margin)
+%                  dist_to_face_px           signed dist to nearest box edge
+%                                            (<0 inside, >0 outside, NaN if the
+%                                            frame has no face)
+%                  ambiguous                 near a box edge (borderline) --
+%                                            drop from both conditions for the
+%                                            neural contrast
+%                  in_movie                  fixation falls within the movie
+%                                            span (false ones excluded from
+%                                            the summary)
+%     summary  : struct with counts/proportions (by count and by time),
+%                including n_ambiguous / prop_ambiguous.
 
 ip = inputParser;
 ip.addParameter('Margin', 25);
@@ -35,6 +52,7 @@ ip.addParameter('ScreenSize', [1920 1080]);
 ip.addParameter('MovieSize', []);
 ip.addParameter('FrameRate', []);
 ip.addParameter('QCFrames', 3);
+ip.addParameter('AmbiguousBufferPx', 25);   % |dist to box edge| <= this -> ambiguous
 ip.addParameter('OutDir', '');
 ip.parse(varargin{:});
 opt = ip.Results;
@@ -72,9 +90,11 @@ offY = (scrH - movieH)/2;
 
 % ---- Categorize ----------------------------------------------------------
 nfix = height(fx);
-frame   = nan(nfix,1);
-on_face = false(nfix,1);
+frame    = nan(nfix,1);
+on_face  = false(nfix,1);
 in_movie = false(nfix,1);
+dist_to_face_px = nan(nfix,1);   % signed: <0 inside a box, >0 outside, NaN if no face
+ambiguous = false(nfix,1);
 
 mid_s = (fx.start_s + fx.end_s)/2;      % fixation temporal midpoint (movie time)
 for i = 1:nfix
@@ -84,20 +104,38 @@ for i = 1:nfix
     in_movie(i) = true;
     if ~isKey(frameMap, fr), continue; end   % frame not annotated -> non-face
     boxes = frameMap(fr);                     % Kx4 in movie coords
-    if isempty(boxes), continue; end
+    if isempty(boxes), continue; end          % annotated, no face -> non-face
 
     sx = fx.x(i); sy = fx.y(i);
+    sd_min = Inf;                             % nearest signed distance to a face box
     for k = 1:size(boxes,1)
         bx = boxes(k,1)+offX; by = boxes(k,2)+offY; bw = boxes(k,3); bh = boxes(k,4);
+        % on_face: inside box expanded by Margin (rectangle test, unchanged)
         if sx >= bx-opt.Margin && sx <= bx+bw+opt.Margin && ...
            sy >= by-opt.Margin && sy <= by+bh+opt.Margin
-            on_face(i) = true; break;
+            on_face(i) = true;
         end
+        % signed distance to this box edge (<0 inside, >0 outside)
+        dx = max([bx - sx, 0, sx - (bx+bw)]);
+        dy = max([by - sy, 0, sy - (by+bh)]);
+        if dx > 0 || dy > 0
+            sd = hypot(dx, dy);                          % outside
+        else
+            sd = -min([sx-bx, (bx+bw)-sx, sy-by, (by+bh)-sy]);  % inside (depth)
+        end
+        if sd < sd_min, sd_min = sd; end
     end
+    dist_to_face_px(i) = sd_min;
+    ambiguous(i) = abs(sd_min) <= opt.AmbiguousBufferPx;   % near a box edge
 end
 
-fixTable = table(fx.start_s, fx.dur_ms, fx.x, fx.y, frame, on_face, in_movie, ...
-    'VariableNames', {'onset_s','dur_ms','x','y','frame','on_face','in_movie'});
+
+fixTable = table(fx.sub_id, fx.exp_id, fx.start_s, fx.dur_ms, ...
+    fx.start_tobii_us, fx.end_tobii_us, fx.x, fx.y, frame, ...
+    on_face, dist_to_face_px, ambiguous, in_movie, ...
+    'VariableNames', {'sub_id','exp_id','onset_s','dur_ms', ...
+    'start_tobii_us','end_tobii_us','x','y','frame', ...
+    'on_face','dist_to_face_px','ambiguous','in_movie'});
 
 % ---- Summary (over in-movie fixations) -----------------------------------
 im = fixTable.in_movie;
@@ -111,14 +149,17 @@ tAll = sum(fixTable.dur_ms(im));
 summary.time_on_face_ms   = tOn;
 summary.total_time_ms     = tAll;
 summary.prop_time_on_face = tOn / max(tAll,1);
+summary.n_ambiguous       = sum(fixTable.ambiguous & im);
+summary.prop_ambiguous    = summary.n_ambiguous / max(nIn,1);
 summary.n_faces_parsed    = nBoxes;
 summary.movie_size        = [movieW movieH];
 summary.offset            = [offX offY];
 
 fprintf(['Face categorization: %d in-movie fixations | on-face %d (%.1f%%) | ' ...
-         'time-on-face %.1f%% | offset [%d %d]\n'], ...
+         'time-on-face %.1f%% | ambiguous %d (%.1f%%) | offset [%d %d]\n'], ...
     nIn, summary.n_on_face, 100*summary.prop_on_face, ...
-    100*summary.prop_time_on_face, offX, offY);
+    100*summary.prop_time_on_face, summary.n_ambiguous, ...
+    100*summary.prop_ambiguous, offX, offY);
 
 % ---- Save ----------------------------------------------------------------
 [~, stem] = fileparts(fixPath); stem = regexprep(stem, '_fix$', '');
