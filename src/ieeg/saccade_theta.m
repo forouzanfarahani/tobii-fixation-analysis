@@ -29,6 +29,8 @@ applyNotch  = true;
 
 epochWin    = [-0.5 0.5];         % s around saccade onset
 baseWin     = [-0.4 -0.1];        % s, baseline for power normalization
+isiGate     = 0.3;                % s — min inter-saccade interval to keep (0 = off)
+gateSide    = 'prev';             % 'prev' | 'next' | 'both' — which neighbour must be clear
 freqRange   = [2 30];             % Hz
 nFreq       = 40;                 % log-spaced frequencies
 nCyclesRange= [3 8];              % Morlet cycles: low-freq -> high-freq
@@ -86,10 +88,36 @@ locIdx  = round((edfSec - D.t(1)) * fs) + 1;        % index into D.data columns
 win     = round(epochWin(1)*fs) : round(epochWin(2)*fs);
 nT      = numel(win);
 tt      = win / fs;
+
+% --- Inter-saccade-interval gate (removes overlap-contaminated epochs) ------
+% Keep only saccades isolated from their neighbour(s) by >= isiGate seconds.
+% 'prev' clears the baseline; 'next' clears the response; 'both' isolates fully.
+t0      = sac.start_s(:);                 % saccade onset (s from movie onset), sorted
+gapPrev = [Inf; diff(t0)];                % time since previous saccade
+gapNext = [diff(t0); Inf];                % time until next saccade
+if isiGate <= 0
+    gateMask = true(numel(t0),1);
+else
+    switch lower(gateSide)
+        case 'prev', gateMask = gapPrev >= isiGate;
+        case 'next', gateMask = gapNext >= isiGate;
+        case 'both', gateMask = gapPrev >= isiGate & gapNext >= isiGate;
+        otherwise,   error('gateSide must be ''prev'', ''next'', or ''both''');
+    end
+end
+
 % drop saccades whose epoch would fall outside the loaded data
-keep    = (locIdx + win(1) >= 1) & (locIdx + win(end) <= size(data,2));
-locIdx  = locIdx(keep);
-fprintf('Saccades used: %d (dropped %d near edges)\n', numel(locIdx), sum(~keep));
+edgeMask = (locIdx + win(1) >= 1) & (locIdx + win(end) <= size(data,2));
+keep     = gateMask & edgeMask;
+locIdx   = locIdx(keep);
+
+fprintf('Saccades: %d in movie -> %d pass %s gate (>=%.2fs) -> %d after edge drop\n', ...
+    numel(t0), sum(gateMask), gateSide, isiGate, numel(locIdx));
+if numel(locIdx) < 50
+    warning(['Only %d saccades after gating; ITPC chance floor ~%.3f. ' ...
+        'Consider smaller isiGate or gateSide=''prev''.'], ...
+        numel(locIdx), sqrt(pi/4/max(numel(locIdx),1)));
+end
 
 %% TFR setup ----------------------------------------------------------------
 freqs   = logspace(log10(freqRange(1)), log10(freqRange(2)), nFreq);
