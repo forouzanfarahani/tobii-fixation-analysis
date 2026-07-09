@@ -5,7 +5,8 @@ function inspectDetection(fixPath, varargin)
 %   inspectDetection(fixPath, 'WinSec', 5)
 %
 %   Opens one movie's '<stem>_fix.mat' and shows x(t) and y(t) (screen px)
-%   with every sample labeled as one of three categories:
+%   overlaid in a SINGLE axis, with every sample labeled as one of three
+%   categories:
 %       fixation (green) | saccade (red) | discarded (grey)
 %   "discarded" = blink/interpolated samples and any ClusterFix event removed
 %   or trimmed by cleanEventsByBlink (i.e. every sample not in a KEPT event).
@@ -68,19 +69,18 @@ if nSacBlink > 0, fprintf('  [flag] %d kept saccade(s) overlap a blink (unexpect
 fprintf('  keys: <- -> pan | up/down zoom | r reset | f fit | click a span for details\n\n');
 
 colFix = [0.2 0.7 0.2]; colSac = [0.85 0.2 0.2]; colDis = [0.6 0.6 0.6];
+colX   = [0 0.2 0.7];    colY   = [0.85 0.4 0];
 
 % ---- Figure --------------------------------------------------------------
-fig = figure('Color','w','Position',[80 80 1200 640], 'Name', stem, ...
+fig = figure('Color','w','Position',[80 120 1200 500], 'Name', stem, ...
     'NumberTitle','off');
-ax1 = subplot(2,1,1); ax2 = subplot(2,1,2);
+ax = axes(fig);
 labelH = [];   % handles to current text labels
 
-drawTrace(ax1, x, 'x (px)');
-drawTrace(ax2, y, 'y (px)');
-linkaxes([ax1 ax2], 'x');
-title(ax1, sprintf('%s   (green=fixation, red=saccade, grey=discarded)', stem), ...
+drawAll();
+title(ax, sprintf('%s   (green=fixation, red=saccade, grey=discarded)', stem), ...
     'Interpreter','none');
-xlabel(ax2, 'time from movie onset (s)');
+xlabel(ax, 'time from movie onset (s)'); ylabel(ax, 'gaze position (px)');
 
 winLen = winLen0; winStart = t(1);
 applyView();
@@ -88,11 +88,13 @@ applyView();
 set(fig, 'WindowKeyPressFcn', @onKey, 'WindowButtonDownFcn', @onClick);
 
 % ======================= nested functions ================================
-    function drawTrace(ax, sig, ylab)
+    function drawAll()
         cla(ax); hold(ax,'on');
-        yl = [min(sig,[],'omitnan') max(sig,[],'omitnan')];
+        both = [x; y];
+        yl = [min(both,[],'omitnan') max(both,[],'omitnan')];
         if ~all(isfinite(yl)) || yl(1)==yl(2), yl = [0 1]; end
         pad = 0.06*(yl(2)-yl(1)); yl = [yl(1)-pad yl(2)+pad];
+        % event shading (behind traces), spanning both x and y range
         for i = 1:numel(rs)
             switch rtype(i)
                 case "fixation", col = colFix; a = 0.18;
@@ -103,21 +105,24 @@ set(fig, 'WindowKeyPressFcn', @onKey, 'WindowButtonDownFcn', @onClick);
             patch(ax, [ta tb tb ta], [yl(1) yl(1) yl(2) yl(2)], col, ...
                 'FaceAlpha', a, 'EdgeColor','none', 'HandleVisibility','off');
         end
-        plot(ax, t, sig, 'k', 'LineWidth', 0.75);
+        hX = plot(ax, t, x, 'Color', colX, 'LineWidth', 0.75);
+        hY = plot(ax, t, y, 'Color', colY, 'LineWidth', 0.75);
         xline(ax, 0, 'k--', 'HandleVisibility','off');
-        ylim(ax, yl); ylabel(ax, ylab); grid(ax,'on'); hold(ax,'off');
+        ylim(ax, yl); grid(ax,'on');
+        legend([hX hY], {'x','y'}, 'Location','northeast', 'AutoUpdate','off');
+        hold(ax,'off');
         set(ax, 'UserData', yl);
     end
 
     function applyView()
         winStart = max(t(1), min(winStart, t(end)-winLen));
-        xlim(ax1, [winStart winStart+winLen]);
+        xlim(ax, [winStart winStart+winLen]);
         refreshLabels();
     end
 
     function refreshLabels()
         delete(labelH(ishandle(labelH))); labelH = [];
-        xl = xlim(ax1); yl = get(ax1,'UserData');
+        xl = xlim(ax); yl = get(ax,'UserData');
         vis = find(t(re) >= xl(1) & t(rs) <= xl(2));
         if numel(vis) > 60, return; end          % too dense -> skip labels
         for i = vis(:)'
@@ -127,7 +132,7 @@ set(fig, 'WindowKeyPressFcn', @onKey, 'WindowButtonDownFcn', @onClick);
                 otherwise,       txt = 'D';
             end
             tc = (t(rs(i)) + t(re(i)))/2;
-            labelH(end+1) = text(ax1, tc, yl(2), txt, 'Parent', ax1, ...
+            labelH(end+1) = text(ax, tc, yl(2), txt, ...
                 'HorizontalAlignment','center', 'VerticalAlignment','top', ...
                 'FontSize',8, 'Clipping','on'); %#ok<AGROW>
         end
@@ -145,8 +150,8 @@ set(fig, 'WindowKeyPressFcn', @onKey, 'WindowButtonDownFcn', @onClick);
     end
 
     function onClick(~, ~)
-        cp = get(ax1, 'CurrentPoint'); tc = cp(1,1);
-        xl = xlim(ax1);
+        cp = get(ax, 'CurrentPoint'); tc = cp(1,1);
+        xl = xlim(ax);
         if tc < xl(1) || tc > xl(2), return; end
         [~, idx] = min(abs(t - tc));
         ri = find(rs <= idx & re >= idx, 1);
