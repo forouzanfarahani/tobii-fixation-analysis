@@ -109,7 +109,16 @@ set(fig, 'WindowKeyPressFcn', @onKey, 'WindowButtonDownFcn', @onClick);
         hY = plot(ax, t, y, 'Color', colY, 'LineWidth', 0.75);
         xline(ax, 0, 'k--', 'HandleVisibility','off');
         ylim(ax, yl); grid(ax,'on');
-        legend([hX hY], {'x','y'}, 'Location','northeast', 'AutoUpdate','off');
+        % proxy patches so the shading colors appear in the legend
+        pF = patch(ax, 'XData', NaN, 'YData', NaN, 'FaceColor', colFix, ...
+            'FaceAlpha', 0.18, 'EdgeColor', 'none');
+        pS = patch(ax, 'XData', NaN, 'YData', NaN, 'FaceColor', colSac, ...
+            'FaceAlpha', 0.20, 'EdgeColor', 'none');
+        pD = patch(ax, 'XData', NaN, 'YData', NaN, 'FaceColor', colDis, ...
+            'FaceAlpha', 0.35, 'EdgeColor', 'none');
+        legend([hX hY pF pS pD], ...
+            {'x','y','fixation','saccade','discarded'}, ...
+            'Location','northeastoutside', 'AutoUpdate','off');
         hold(ax,'off');
         set(ax, 'UserData', yl);
     end
