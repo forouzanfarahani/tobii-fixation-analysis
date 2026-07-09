@@ -35,10 +35,14 @@ timesDir = taskDir;   % film_times_*.mat location; change if they live elsewhere
 fprintf('%s block %d movie %d: [%.1f, %.1f] s (%.1f s)\n', ...
     subID, block, movieNum, startSec, endSec, info.durationSec);
 
-edfFiles = dir(fullfile(taskDir, '**', '*.EDF'));
-if isempty(edfFiles), edfFiles = dir(fullfile(taskDir, '**', '*.edf')); end
-assert(~isempty(edfFiles), 'No EDF found under %s', taskDir);
-edfPath = fullfile(edfFiles(1).folder, edfFiles(1).name);
+edfName = sprintf('%s_FilmFest_Block%d.EDF', subID, block);
+edfPath = fullfile(taskDir, edfName);
+if exist(edfPath, 'file') ~= 2
+    hits = dir(fullfile(taskDir, '**', edfName));      % fall back to a search
+    if isempty(hits), hits = dir(fullfile(taskDir, '**', '*.EDF')); end
+    assert(~isempty(hits), 'EDF not found: %s (under %s)', edfName, taskDir);
+    edfPath = fullfile(hits(1).folder, hits(1).name);
+end
 
 D = ieeg_common(edfPath, startSec, endSec, 'PadSec', 0, 'ApplyNotch', applyNotch);
 fs = D.fs;
