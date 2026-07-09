@@ -4,7 +4,7 @@
 %  re-references, computes per-channel PSD via Welch, and plots:
 %    (1) PSD overlay of all iEEG channels (mean highlighted)
 %    (2) one figure per prefix in selectGroups (each contact as its own line)
-%  Saves PSDs to <taskDir>/analysis/<subID>_movie_b<block>_m<movie>_spectra.mat
+%  Saves PSDs to a LOCAL folder (outDir below), never the lab share.
 %
 %  Requires: BioSig (sload), Signal Processing TB.
 %  Uses helpers: loadMovieWindow, ieeg_common, ieeg_reref.
@@ -91,9 +91,9 @@ for g = 1:numel(selectGroups)
     legend('show','Location','southwest'); grid on; box off;
 end
 
-%% Save ---------------------------------------------------------------------
-analysisDir = fullfile(taskDir, 'analysis');
-if ~exist(analysisDir,'dir'), mkdir(analysisDir); end
-outPath = fullfile(analysisDir, sprintf('%s_movie_b%d_m%d_spectra.mat', subID, block, movieNum));
+%% Save (to the local eyetracking folder, NOT the lab share) ----------------
+outDir = 'D:\Data\eyetracking_data\ieeg_spectra';
+if ~exist(outDir,'dir'), mkdir(outDir); end
+outPath = fullfile(outDir, sprintf('%s_movie_b%d_m%d_spectra.mat', subID, block, movieNum));
 save(outPath, 'f', 'pxx', 'labels', 'referencing', 'fs', 'startSec', 'endSec', 'viewBand');
 fprintf('Saved PSDs -> %s\n', outPath);
