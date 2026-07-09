@@ -28,7 +28,7 @@ else
     baseDir = '\\research-cifs.nyumc.org\Research\liua05lab\liua05labspace\R01_Naturalistic_learning';
 end
 taskDir  = fullfile(baseDir, subID, 'tasks', sprintf('%s_FilmFest_Block%d-ECoG', subID, block));
-timesDir = taskDir;   % film_times_*.mat location; change if they live elsewhere
+timesDir = 'D:\Data\eyetracking_data\natus_triggers';   % film_times_*.mat live here (separate from the EDF)
 
 %% Movie window + EDF -------------------------------------------------------
 [startSec, endSec, info] = loadMovieWindow(timesDir, subID, block, movieNum);
