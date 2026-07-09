@@ -16,7 +16,7 @@ subID        = 'NY703';
 block        = 1;
 movieNum     = 1;
 applyNotch   = true;
-referencing  = 'bipolar';     % 'monopolar' | 'bipolar' | 'laplacian'
+referencing  = 'median';      % 'monopolar' | 'median' (common median) | 'bipolar' | 'laplacian'
 selectGroups = {'B'};         % one figure per electrode prefix
 viewBand     = [1 250];       % Hz — PSD x-axis
 pwelchSegSec = 4;             % Welch segment length (=> ~0.25 Hz resolution)
