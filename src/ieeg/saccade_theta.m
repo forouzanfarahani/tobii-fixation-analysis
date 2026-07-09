@@ -77,8 +77,9 @@ sac = ev(ev.type == "saccade", :);
 % keep saccades inside the movie
 sac = sac(sac.start_s >= 0 & sac.start_s <= info.durationSec, :);
 
+% Movie-onset anchor: tobii_ts(1) (Tobii) == startSec (EDF) is the same instant.
 onsetTobiiUs = S.tobii_ts(1);
-edfSec  = startSec + (double(sac.start_tobii_us) - onsetTobiiUs)/1e6;
+edfSec  = tobiiToEDF(sac.start_tobii_us, startSec, onsetTobiiUs, fs);
 locIdx  = round((edfSec - D.t(1)) * fs) + 1;        % index into D.data columns
 
 win     = round(epochWin(1)*fs) : round(epochWin(2)*fs);
