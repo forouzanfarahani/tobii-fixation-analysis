@@ -3,10 +3,12 @@ function [data, labels] = ieeg_reref(data, labels, scheme)
 %
 %   [data, labels] = ieeg_reref(data, labels, scheme)
 %
-%   scheme: 'monopolar' (no change), 'bipolar' (adjacent contacts), or
-%   'laplacian' (contact minus mean of its two neighbours). Contacts are
-%   grouped by shank name parsed from the label (letters + optional prime,
-%   then a number, e.g. 'B14', "R'3").
+%   scheme: 'monopolar' (no change), 'median' (common median reference:
+%   subtract across-channel median per sample; aliases 'cmr','commonmedian'),
+%   'bipolar' (adjacent contacts), or 'laplacian' (contact minus mean of its
+%   two neighbours). Bipolar/laplacian group contacts by shank name parsed
+%   from the label (letters + optional prime, then a number, e.g. 'B14', "R'3").
+%   'median' keeps channel labels unchanged; bipolar/laplacian rename them.
 %
 %   data   : channels x time
 %   labels : cellstr of channel labels (parallel to rows of data)
@@ -14,6 +16,15 @@ function [data, labels] = ieeg_reref(data, labels, scheme)
 switch lower(scheme)
     case 'monopolar'
         return;
+    case {'median','cmr','commonmedian'}
+        % Common median reference: subtract the across-channel median at each
+        % time sample from every channel. Robust to a few bad channels.
+        % Computed over channels with no NaN/Inf; those are left unchanged.
+        good = all(isfinite(data), 2);
+        if ~any(good), return; end
+        ref = median(data(good, :), 1);        % 1 x time
+        data(good, :) = data(good, :) - ref;
+        % labels unchanged
     case 'bipolar'
         [data, labels] = reref(data, labels, 'bipolar');
     case 'laplacian'
