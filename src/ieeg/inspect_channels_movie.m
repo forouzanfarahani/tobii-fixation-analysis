@@ -23,8 +23,8 @@ if ismac
 else
     baseDir = '\\research-cifs.nyumc.org\Research\liua05lab\liua05labspace\R01_Naturalistic_learning';
 end
-taskDir  = fullfile(baseDir, subID, 'tasks', [subID '_Movie']);   % <-- adjust task folder if different
-timesDir = taskDir;                                                % <-- where the film_times*.mat live
+taskDir  = fullfile(baseDir, subID, 'tasks', sprintf('%s_FilmFest_Block%d-ECoG', subID, block));
+timesDir = taskDir;   % film_times_*.mat location; change if they live elsewhere
 
 %% Movie window -------------------------------------------------------------
 [startSec, endSec, info] = loadMovieWindow(timesDir, subID, block, movieNum);
