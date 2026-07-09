@@ -34,8 +34,9 @@ nFreq       = 40;                 % log-spaced frequencies
 nCyclesRange= [3 8];              % Morlet cycles: low-freq -> high-freq
 thetaBand   = [4 8];              % Hz
 
-% eye-tracking sub-id / fix-file stem (may differ from neural subID, e.g. no _2)
-eyeSubID    = 'NY703';            % <-- adjust if the _fix.mat uses a different id
+% eye-tracking _fix.mat stem. Defaults to subID (fix files carry the same id,
+% e.g. NY703_2). Override eyeSubID only if a subject's fix files differ.
+eyeSubID    = subID;
 fixStem     = sprintf('%s_movie_block_%d_movie_%d', eyeSubID, block, movieNum);
 
 %% Paths --------------------------------------------------------------------
