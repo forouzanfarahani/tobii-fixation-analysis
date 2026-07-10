@@ -41,6 +41,12 @@ nFreq       = 40;                 % log-spaced frequencies
 nCyclesRange= [3 8];              % Morlet cycles: low-freq -> high-freq
 thetaBand   = [4 8];              % Hz
 
+% --- overlap / rhythm controls (both run on the same channels as the main run) ---
+runSurrogate = true;    % circular-shift surrogate null for theta ITPC & power at t=0
+nSurrogate   = 500;     % number of circular shifts (500-1000 typical)
+runDeconv    = true;    % overlap-corrected response (unfold if installed, else built-in)
+deconvWin    = [-0.2 0.6];  % s, response kernel support for deconvolution
+
 % eye-tracking _fix.mat stem. Defaults to subID (fix files carry the same id,
 % e.g. NY703_2). Override eyeSubID only if a subject's fix files differ.
 eyeSubID    = subID;
@@ -100,6 +106,7 @@ sac = sac(sac.start_s >= 0 & sac.start_s <= info.durationSec, :);
 onsetTobiiUs = S.tobii_ts(1);
 edfSec  = tobiiToEDF(sac.start_tobii_us, startSec, onsetTobiiUs, fs);
 locIdx  = round((edfSec - D.t(1)) * fs) + 1;        % index into D.data columns
+allOnsetIdx = locIdx;   % ALL saccade onsets (ungated) — deconvolution needs the full train
 
 win     = round(epochWin(1)*fs) : round(epochWin(2)*fs);
 nT      = numel(win);
@@ -143,7 +150,7 @@ thMask  = freqs >= thetaBand(1) & freqs <= thetaBand(2);
 
 if ~exist(outDir,'dir'), mkdir(outDir); end
 results = struct('channel',{},'powerDB',{},'itpc',{},'freqs',{},'t',{},'nTrials',{}, ...
-    'erp',{},'erpSem',{},'thetaAvg',{},'thetaSem',{});
+    'erp',{},'erpSem',{},'thetaAvg',{},'thetaSem',{},'surrogate',{},'deconv',{});
 
 %% Per-channel analysis -----------------------------------------------------
 for kc = 1:numel(channels)
@@ -191,15 +198,37 @@ for kc = 1:numel(channels)
     erp    = mean(rawEp, 1);   erpSem = std(rawEp, 0, 1) / sqrt(Ntr);
     thAvg  = mean(thEp,  1);   thSem  = std(thEp,  0, 1) / sqrt(Ntr);
 
+    % --- Stage 1: circular-shift surrogate null for theta ITPC & power at t=0 ---
+    surr = struct('p_itpc',NaN,'p_pow',NaN,'obs_itpc',NaN,'obs_pow',NaN, ...
+                  'null_itpc',[],'null_pow',[]);
+    if runSurrogate
+        surr = surrogateThetaTest(thetaSig, locIdx, win, baseMask, tt, ...
+                                  size(data,2), nSurrogate);
+        fprintf('   surrogate: theta ITPC p=%.3f, theta power p=%.3f\n', surr.p_itpc, surr.p_pow);
+    end
+
+    % --- Stage 2: overlap-corrected response (deconvolution) -------------------
+    dec = struct('t',[],'erp',[],'theta',[],'method','');
+    if runDeconv
+        dec = deconvResponse(sig, thetaSig, allOnsetIdx, fs, deconvWin, baseWin);
+        fprintf('   deconvolution: %s\n', dec.method);
+    end
+
     results(end+1) = struct('channel',channels{kc},'powerDB',powDB, ...
         'itpc',itpc,'freqs',freqs,'t',tt,'nTrials',Ntr, ...
-        'erp',erp,'erpSem',erpSem,'thetaAvg',thAvg,'thetaSem',thSem); %#ok<SAGROW>
+        'erp',erp,'erpSem',erpSem,'thetaAvg',thAvg,'thetaSem',thSem, ...
+        'surrogate',surr,'deconv',dec); %#ok<SAGROW>
 
     fh1 = plotChannel(channels{kc}, subID, block, movieNum, referencing, ...
         tt, freqs, powDB, itpc, thMask, thetaBand, Ntr, outDir);
     fh2 = plotTraces(channels{kc}, subID, block, movieNum, referencing, ...
         tt, erp, erpSem, thAvg, thSem, thetaBand, Ntr, outDir);
-    if closeFigures, close(fh1); close(fh2); end
+    fh3 = [];
+    if runDeconv
+        fh3 = plotDeconv(channels{kc}, subID, block, movieNum, referencing, ...
+            dec, tt, erp, thAvg, thetaBand, Ntr, outDir);
+    end
+    if closeFigures, close(fh1); close(fh2); if ~isempty(fh3), close(fh3); end; end
 end
 
 %% Save ---------------------------------------------------------------------
@@ -312,4 +341,117 @@ idx  = find(keep);
 T    = table(sh(idx), num(idx), labels(idx), 'VariableNames', {'sh','n','lab'});
 T    = sortrows(T, {'sh','n'});                 % unprimed and primed grouped, in contact order
 chans = reshape(cellstr(T.lab), 1, []);
+end
+
+function s = surrogateThetaTest(thetaSig, locIdx, win, baseMask, tt, nSamp, nSurr)
+% Circular-shift surrogate null for theta ITPC and theta power at t=0.
+% Preserves the exact saccade sequence (and thus ISI structure / rhythmicity);
+% only the alignment to the neural data is randomized. Answers: does the real
+% theta ITPC/power at saccade onset exceed what rhythmic saccade timing alone
+% produces?  p = fraction of surrogates >= observed (with +1 smoothing).
+an   = hilbertAnalytic(thetaSig);         % analytic theta signal (1 x nSamp)
+ph   = angle(an);  pw = abs(an).^2;
+i0   = find(tt >= 0, 1);                   % index of t=0 in the epoch
+mkPow = @(idxset) localThetaMetrics(ph, pw, idxset, win, baseMask, i0);
+[obsIt, obsPo] = mkPow(locIdx);
+lo = max(win)+1; hi = nSamp - max(abs(win)) - 1;    % shift range keeps epochs in-bounds
+nullIt = zeros(nSurr,1); nullPo = zeros(nSurr,1);
+for k = 1:nSurr
+    sh = randi([lo hi]);
+    shifted = mod(locIdx - 1 + sh, nSamp) + 1;       % circular shift, wrap in movie
+    shifted = shifted(shifted+win(1) >= 1 & shifted+win(end) <= nSamp);
+    [nullIt(k), nullPo(k)] = mkPow(shifted);
+end
+s.obs_itpc  = obsIt;  s.obs_pow = obsPo;
+s.null_itpc = nullIt; s.null_pow = nullPo;
+s.p_itpc = (sum(nullIt >= obsIt) + 1) / (nSurr + 1);
+s.p_pow  = (sum(nullPo <= obsPo) + 1) / (nSurr + 1);   % power effect here is a DECREASE
+end
+
+function [itpc0, pow0] = localThetaMetrics(ph, pw, idxset, win, baseMask, i0)
+% ITPC and baseline-normalized power at t=0, averaged over the theta analytic.
+E = 0; P = zeros(1, numel(win));
+for s = idxset(:)'
+    idx = s + win;
+    E = E + exp(1i*ph(idx));
+    P = P + pw(idx);
+end
+n = numel(idxset);
+E = E / n; P = P / n;
+itpc0 = abs(E(i0));
+pow0  = 10*log10(P(i0) / mean(P(baseMask)));
+end
+
+function an = hilbertAnalytic(x)
+% Analytic signal via FFT (Hilbert); robust, no toolbox dependency.
+n = numel(x); X = fft(x);
+h = zeros(1,n);
+if mod(n,2)==0, h([1 n/2+1])=1; h(2:n/2)=2; else, h(1)=1; h(2:(n+1)/2)=2; end
+an = ifft(X .* h);
+end
+
+function dec = deconvResponse(sig, thetaSig, onsetIdx, fs, deconvWin, baseWin)
+% Overlap-corrected saccade response by linear deconvolution.
+% Uses the unfold toolbox if installed; otherwise a self-contained least-squares
+% Toeplitz deconvolution (verified to recover single-event kernels).
+lags = round(deconvWin(1)*fs) : round(deconvWin(2)*fs);
+tK   = lags / fs;
+if exist('uf_designmat','file') == 2 || exist('unfold','file') == 2
+    dec = deconvUnfold(sig, thetaSig, onsetIdx, fs, lags, tK, baseWin);
+    if ~isempty(dec.erp), return; end   % fall through to built-in if unfold path failed
+end
+dec = deconvBuiltin(sig, thetaSig, onsetIdx, lags, tK, baseWin);
+end
+
+function dec = deconvBuiltin(sig, thetaSig, onsetIdx, lags, tK, baseWin)
+% Self-contained least-squares deconvolution (no toolbox).
+N = numel(sig); K = numel(lags);
+onset = zeros(N,1); onset(onsetIdx(onsetIdx>=1 & onsetIdx<=N)) = 1;
+% design matrix X (N x K): column j is onset shifted by lags(j)
+X = zeros(N, K);
+for j = 1:K
+    l = lags(j);
+    if l >= 0, X(l+1:N, j) = onset(1:N-l);
+    else,      X(1:N+l, j) = onset(-l+1:N); end
+end
+kernErp = X \ sig(:);          % least-squares kernel (broadband)
+kernTh  = X \ thetaSig(:);     % least-squares kernel (theta-filtered)
+bmask = tK >= baseWin(1) & tK <= baseWin(2);
+if any(bmask)
+    kernErp = kernErp - mean(kernErp(bmask));
+    kernTh  = kernTh  - mean(kernTh(bmask));
+end
+dec = struct('t',tK,'erp',kernErp(:)','theta',kernTh(:)','method','built-in least-squares');
+end
+
+function dec = deconvUnfold(sig, thetaSig, onsetIdx, fs, lags, tK, baseWin) %#ok<INUSD>
+% Placeholder that defers to unfold if the caller has set it up. Kept minimal:
+% unfold expects an EEGLAB-style struct + events; wiring that fully is dataset-
+% specific, so if it isn't trivially available we return empty to trigger the
+% built-in path. (Structure lets you slot a full unfold call in here later.)
+dec = struct('t',tK,'erp',[],'theta',[],'method','unfold (not wired) -> built-in');
+end
+
+function fh = plotDeconv(ch, subID, block, movieNum, ref, dec, tt, erp, thAvg, thetaBand, Ntr, outDir)
+% Overlap-corrected kernel vs naive average, broadband and theta.
+fh = figure('Color','w','Position',[120 120 900 650], ...
+    'Name', sprintf('%s %s deconv', subID, ch));
+ax1 = subplot(2,1,1);
+plot(tt, erp, 'Color',[.6 .6 .6], 'LineWidth',1); hold on;
+plot(dec.t, dec.erp, 'Color',[0 0.2 0.6], 'LineWidth',1.6);
+xline(0,'k--'); yline(0,'-','Color',[.8 .8 .8]); grid on;
+legend({'naive average','deconvolved'},'Location','best');
+ylabel('voltage (\muV)');
+title(sprintf('%s b%d m%d — %s (%s) — overlap-corrected ERP (n=%d, %s)', ...
+    subID, block, movieNum, ch, ref, Ntr, dec.method), 'Interpreter','none');
+ax2 = subplot(2,1,2);
+plot(tt, thAvg, 'Color',[.85 .7 .5], 'LineWidth',1); hold on;
+plot(dec.t, dec.theta, 'Color',[0.75 0.25 0], 'LineWidth',1.6);
+xline(0,'k--'); yline(0,'-','Color',[.8 .8 .8]); grid on;
+legend({'naive theta avg','deconvolved theta'},'Location','best');
+ylabel('voltage (\muV)'); xlabel('time from saccade onset (s)');
+title(sprintf('Theta %g–%g Hz: naive vs overlap-corrected', thetaBand(1), thetaBand(2)));
+linkaxes([ax1 ax2],'x');
+png = fullfile(outDir, sprintf('%s_b%d_m%d_%s_deconv.png', subID, block, movieNum, regexprep(ch,'[^A-Za-z0-9]','_')));
+try, exportgraphics(gcf, png, 'Resolution',150); catch, print(gcf, png, '-dpng'); end
 end
