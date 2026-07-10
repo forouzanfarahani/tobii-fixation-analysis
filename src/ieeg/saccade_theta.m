@@ -23,8 +23,12 @@ clear; clc; close all;
 subID       = 'NY703_2';
 block       = 1;
 movieNum    = 1;
-channels    = {'B3','B4'};        % channel labels (after referencing). For the
-                                  % primed shank use doubled quotes: {'B''3','B''4'} = B'3,B'4
+% Channels to analyze. Either list explicit contacts, or give shank letters in
+% `shanks` and every recorded contact on them (primes auto-included) is expanded.
+shanks      = {'A','B','C','D','E','F'};  % base letters; primed shanks auto-included if recorded
+channels    = {};                 % explicit contacts; used only when shanks is empty
+                                  % (primed shank in explicit form: {'B''3'} = B'3)
+closeFigures= true;               % save PNGs and close (recommended for many channels)
 referencing = 'median';           % keeps labels unchanged (CMR)
 applyNotch  = true;
 
@@ -71,6 +75,17 @@ end
 D = ieeg_common(edfPath, startSec, endSec, 'PadSec', 3, 'ApplyNotch', applyNotch);
 fs = D.fs;
 [data, labels] = ieeg_reref(D.data, D.labels, referencing);
+
+% Expand shank letters to all recorded contacts (primes auto-included)
+if ~isempty(shanks)
+    channels = expandShanks(labels, shanks);
+    fprintf('Shanks %s -> %d recorded contacts.\n', strjoin(shanks,','), numel(channels));
+end
+assert(~isempty(channels), 'No channels to analyze (check shanks/channels settings).');
+if numel(channels) > 20
+    fprintf(['Running %d channels x 2 figures. EDF is loaded once; each channel is a\n' ...
+             'few seconds. Figures are saved to %s and closed as they go.\n'], numel(channels), outDir);
+end
 
 %% Saccade onsets -> EDF samples -------------------------------------------
 fixPath = fullfile(fixDir, [fixStem '_fix.mat']);
@@ -127,7 +142,8 @@ baseMask= tt >= baseWin(1) & tt <= baseWin(2);
 thMask  = freqs >= thetaBand(1) & freqs <= thetaBand(2);
 
 if ~exist(outDir,'dir'), mkdir(outDir); end
-results = struct('channel',{},'powerDB',{},'itpc',{},'freqs',{},'t',{},'nTrials',{});
+results = struct('channel',{},'powerDB',{},'itpc',{},'freqs',{},'t',{},'nTrials',{}, ...
+    'erp',{},'erpSem',{},'thetaAvg',{},'thetaSem',{});
 
 %% Per-channel analysis -----------------------------------------------------
 for kc = 1:numel(channels)
@@ -179,10 +195,11 @@ for kc = 1:numel(channels)
         'itpc',itpc,'freqs',freqs,'t',tt,'nTrials',Ntr, ...
         'erp',erp,'erpSem',erpSem,'thetaAvg',thAvg,'thetaSem',thSem); %#ok<SAGROW>
 
-    plotChannel(channels{kc}, subID, block, movieNum, referencing, ...
+    fh1 = plotChannel(channels{kc}, subID, block, movieNum, referencing, ...
         tt, freqs, powDB, itpc, thMask, thetaBand, Ntr, outDir);
-    plotTraces(channels{kc}, subID, block, movieNum, referencing, ...
+    fh2 = plotTraces(channels{kc}, subID, block, movieNum, referencing, ...
         tt, erp, erpSem, thAvg, thSem, thetaBand, Ntr, outDir);
+    if closeFigures, close(fh1); close(fh2); end
 end
 
 %% Save ---------------------------------------------------------------------
@@ -203,8 +220,8 @@ start = floor(numel(w)/2) + 1;
 an = A(start : start + numel(sig) - 1);
 end
 
-function plotChannel(ch, subID, block, movieNum, ref, tt, freqs, powDB, itpc, thMask, thetaBand, Ntr, outDir)
-figure('Color','w','Position',[80 80 1000 800], 'Name', sprintf('%s %s saccade-theta', subID, ch));
+function fh = plotChannel(ch, subID, block, movieNum, ref, tt, freqs, powDB, itpc, thMask, thetaBand, Ntr, outDir)
+fh = figure('Color','w','Position',[80 80 1000 800], 'Name', sprintf('%s %s saccade-theta', subID, ch));
 % power TFR
 ax1 = subplot(3,1,1);
 imagesc(tt, 1:numel(freqs), powDB); axis xy;
@@ -227,7 +244,7 @@ xline(0,'k--'); grid on; xlabel('time from saccade onset (s)');
 title(sprintf('Theta band %g–%g Hz', thetaBand(1), thetaBand(2)));
 linkaxes([ax1 ax2 ax3],'x'); xlim([tt(1) tt(end)]);
 
-png = fullfile(outDir, sprintf('%s_b%d_m%d_%s_saccade_theta.png', subID, block, movieNum, ch));
+png = fullfile(outDir, sprintf('%s_b%d_m%d_%s_saccade_theta.png', subID, block, movieNum, regexprep(ch,'[^A-Za-z0-9]','_')));
 try, exportgraphics(gcf, png, 'Resolution',150); catch, print(gcf, png, '-dpng'); end
 end
 
@@ -244,10 +261,10 @@ catch
 end
 end
 
-function plotTraces(ch, subID, block, movieNum, ref, tt, erp, erpSem, thAvg, thSem, thetaBand, Ntr, outDir)
+function fh = plotTraces(ch, subID, block, movieNum, ref, tt, erp, erpSem, thAvg, thSem, thetaBand, Ntr, outDir)
 % Companion figure: broadband saccade-locked ERP and theta-filtered average,
 % each with a +/- SEM band. Baseline-subtracted per epoch.
-figure('Color','w','Position',[100 100 900 650], ...
+fh = figure('Color','w','Position',[100 100 900 650], ...
     'Name', sprintf('%s %s saccade traces', subID, ch));
 
 ax1 = subplot(2,1,1);
@@ -266,7 +283,7 @@ ylabel('voltage (\muV)'); xlabel('time from saccade onset (s)'); grid on;
 title(sprintf('Theta-filtered average (%g–%g Hz)', thetaBand(1), thetaBand(2)));
 
 linkaxes([ax1 ax2],'x'); xlim([tt(1) tt(end)]);
-png = fullfile(outDir, sprintf('%s_b%d_m%d_%s_saccade_traces.png', subID, block, movieNum, ch));
+png = fullfile(outDir, sprintf('%s_b%d_m%d_%s_saccade_traces.png', subID, block, movieNum, regexprep(ch,'[^A-Za-z0-9]','_')));
 try, exportgraphics(gcf, png, 'Resolution',150); catch, print(gcf, png, '-dpng'); end
 end
 
@@ -275,4 +292,22 @@ function shadedBand(t, m, e, c)
 t = t(:)'; m = m(:)'; e = e(:)';
 fill([t fliplr(t)], [m+e fliplr(m-e)], c, 'FaceAlpha', 0.20, ...
      'EdgeColor', 'none', 'HandleVisibility','off');
+end
+
+function chans = expandShanks(labels, shanks)
+% Return all recorded contacts whose shank base letter is in `shanks`.
+% Handles primed shanks (e.g. B' vs B) and sorts by shank then contact number.
+want  = upper(string(shanks(:)'));
+sh    = strings(numel(labels),1);
+num   = nan(numel(labels),1);
+for i = 1:numel(labels)
+    tok = regexp(labels{i}, '^([A-Za-z]+''?)(\d+)$', 'tokens', 'once');
+    if ~isempty(tok), sh(i) = tok{1}; num(i) = str2double(tok{2}); end
+end
+base = erase(sh, "'");                          % strip prime -> base letter(s)
+keep = ismember(upper(base), want) & sh ~= "";
+idx  = find(keep);
+T    = table(sh(idx), num(idx), labels(idx), 'VariableNames', {'sh','n','lab'});
+T    = sortrows(T, {'sh','n'});                 % unprimed and primed grouped, in contact order
+chans = reshape(cellstr(T.lab), 1, []);
 end
