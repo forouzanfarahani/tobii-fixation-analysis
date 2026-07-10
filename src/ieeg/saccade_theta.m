@@ -29,7 +29,7 @@ shanks      = {'A','B','C','D','E','F'};  % base letters; primed shanks auto-inc
 channels    = {};                 % explicit contacts; used only when shanks is empty
                                   % (primed shank in explicit form: {'B''3'} = B'3)
 closeFigures= true;               % save PNGs and close (recommended for many channels)
-referencing = 'median';           % keeps labels unchanged (CMR)
+referencing = 'monopolar';        % 'monopolar' | 'median' (CMR) | 'bipolar' | 'laplacian'
 applyNotch  = true;
 
 epochWin    = [-0.5 0.5];         % s around saccade onset
