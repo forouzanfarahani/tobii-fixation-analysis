@@ -20,9 +20,9 @@
 clear; clc; close all;
 
 %% Settings -----------------------------------------------------------------
-subID       = 'NY703_2';
-block       = 1;
-movieNum    = 1;
+subID       = 'NY961';
+block       = 2;
+movieNum    = 2;
 % Channels to analyze. Either list explicit contacts, or give shank letters in
 % `shanks` and every recorded contact on them (primes auto-included) is expanded.
 shanks      = {'A','B','C','D','E','F'};  % base letters; primed shanks auto-included if recorded
