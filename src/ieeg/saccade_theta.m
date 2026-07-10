@@ -20,16 +20,20 @@
 clear; clc; close all;
 
 %% Settings -----------------------------------------------------------------
-subID       = 'NY961';
-block       = 2;
-movieNum    = 2;
+subID       = 'NY703_2';
+block       = 1;
+movieNum    = 1;
 % Channels to analyze. Either list explicit contacts, or give shank letters in
 % `shanks` and every recorded contact on them (primes auto-included) is expanded.
 shanks      = {'A','B','C','D','E','F'};  % base letters; primed shanks auto-included if recorded
 channels    = {};                 % explicit contacts; used only when shanks is empty
                                   % (primed shank in explicit form: {'B''3'} = B'3)
 closeFigures= true;               % save PNGs and close (recommended for many channels)
-referencing = 'monopolar';        % 'monopolar' | 'median' (CMR) | 'bipolar' | 'laplacian'
+referencing = 'monopolar';        % 'monopolar' | 'median' | 'bipolar' | 'laplacian' | 'wmref'
+% For 'wmref': per-shank white-matter contact to subtract (removes the saccadic
+% spike artifact / shared signal). Nx2 cell {shank, WM contact}; primed shanks
+% in double-quotes. Only used when referencing='wmref'.
+wmRef       = {'A','A3'; 'B','B2'; 'C','C2'};   % <-- set to your actual WM contacts
 applyNotch  = true;
 
 epochWin    = [-0.5 0.5];         % s around saccade onset
@@ -83,7 +87,7 @@ end
 % pad the window so epochs near movie edges have data (+ wavelet support)
 D = ieeg_common(edfPath, startSec, endSec, 'PadSec', 3, 'ApplyNotch', applyNotch);
 fs = D.fs;
-[data, labels] = ieeg_reref(D.data, D.labels, referencing);
+[data, labels] = ieeg_reref(D.data, D.labels, referencing, wmRef);
 
 % Expand shank letters to all recorded contacts (primes auto-included)
 if ~isempty(shanks)
