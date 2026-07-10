@@ -40,6 +40,8 @@ freqRange   = [2 30];             % Hz
 nFreq       = 40;                 % log-spaced frequencies
 nCyclesRange= [3 8];              % Morlet cycles: low-freq -> high-freq
 thetaBand   = [4 8];              % Hz
+powerNorm   = 'zscore';           % 'db' (10log10 ratio) | 'zscore' (SDs from baseline)
+rawEpochNorm= 'uv';               % raw-epoch image: 'uv' (baseline-subtracted) | 'zscore' (per-trial)
 
 % --- overlap / rhythm controls (both run on the same channels as the main run) ---
 runSurrogate = true;    % circular-shift surrogate null for theta ITPC & power at t=0
@@ -179,21 +181,40 @@ for kc = 1:numel(channels)
         h = thetaSig(idx); thEp(it,:)  = h - mean(h(baseMask));
     end
 
-    sumP = zeros(nFreq, nT);          % power accumulator
-    sumE = zeros(nFreq, nT);          % phase accumulator (complex)
+    sumP    = zeros(nFreq, nT);       % power accumulator (for the average)
+    sumE    = zeros(nFreq, nT);       % phase accumulator (complex, for ITPC)
+    trBaseMu = zeros(nFreq, Ntr);     % per-trial baseline mean power (per freq)
+    trBaseSd = zeros(nFreq, Ntr);     % per-trial baseline std of power (per freq)
     for fi = 1:nFreq
         an = morletAnalytic(sig, fs, freqs(fi), nCyc(fi));   % 1 x Nsamples complex
         pw = abs(an).^2; ph = angle(an);
-        for s = locIdx(:)'
-            idx = s + win;
-            sumP(fi,:) = sumP(fi,:) + pw(idx);
+        for it = 1:Ntr
+            idx = locIdx(it) + win;
+            epPw = pw(idx);
+            sumP(fi,:) = sumP(fi,:) + epPw;
             sumE(fi,:) = sumE(fi,:) + exp(1i*ph(idx));
+            trBaseMu(fi,it) = mean(epPw(baseMask));
+            trBaseSd(fi,it) = std(epPw(baseMask));
         end
     end
     avgP  = sumP / Ntr;
-    base  = mean(avgP(:, baseMask), 2);                 % per-freq baseline
-    powDB = 10*log10(avgP ./ base);
     itpc  = abs(sumE) / Ntr;
+
+    % power normalization: dB ratio, or z-score (SDs from baseline across trials)
+    switch lower(powerNorm)
+        case 'db'
+            base   = mean(avgP(:, baseMask), 2);            % per-freq baseline mean
+            powNorm = 10*log10(avgP ./ base);
+            powUnit = 'dB vs baseline';
+        case 'zscore'
+            bMu = mean(trBaseMu, 2);                        % per-freq baseline mean (avg over trials)
+            bSd = mean(trBaseSd, 2);                        % per-freq baseline std  (avg over trials)
+            powNorm = (avgP - bMu) ./ bSd;                  % SDs from baseline
+            powUnit = 'z (SD from baseline)';
+        otherwise
+            error('powerNorm must be ''db'' or ''zscore''');
+    end
+    powDB = powNorm;   % keep variable name downstream; units carried in powUnit
 
     % broadband ERP and theta average (+ SEM across saccades)
     erp    = mean(rawEp, 1);   erpSem = std(rawEp, 0, 1) / sqrt(Ntr);
@@ -204,9 +225,10 @@ for kc = 1:numel(channels)
                   'null_itpc',[],'null_pow',[],'pow_dir','','pow_dB',NaN);
     if runSurrogate
         surr = surrogateThetaTest(thetaSig, locIdx, win, baseMask, tt, ...
-                                  size(data,2), nSurrogate);
-        fprintf('   surrogate: theta ITPC p=%.3f | theta power p=%.3f (%s, %+.2f dB)\n', ...
-            surr.p_itpc, surr.p_pow, surr.pow_dir, surr.pow_dB);
+                                  size(data,2), nSurrogate, powerNorm);
+        fprintf('   surrogate: theta ITPC p=%.3f | theta power p=%.3f (%s, %+.2f %s)\n', ...
+            surr.p_itpc, surr.p_pow, surr.pow_dir, surr.pow_dB, ...
+            ternary(strcmpi(powerNorm,'zscore'),'z','dB'));
     end
 
     % --- Stage 2: overlap-corrected response (deconvolution) -------------------
@@ -222,7 +244,7 @@ for kc = 1:numel(channels)
         'surrogate',surr,'deconv',dec); %#ok<SAGROW>
 
     fh1 = plotChannel(channels{kc}, subID, block, movieNum, referencing, ...
-        tt, freqs, powDB, itpc, thMask, thetaBand, Ntr, outDir);
+        tt, freqs, powDB, itpc, thMask, thetaBand, Ntr, outDir, powUnit);
     fh2 = plotTraces(channels{kc}, subID, block, movieNum, referencing, ...
         tt, erp, erpSem, thAvg, thSem, thetaBand, Ntr, outDir);
     fh3 = [];
@@ -233,7 +255,7 @@ for kc = 1:numel(channels)
     fh4 = [];
     if runRawEpochs
         fh4 = plotRawEpochs(channels{kc}, subID, block, movieNum, referencing, ...
-            tt, rawEp, erp, Ntr, outDir);
+            tt, rawEp, erp, Ntr, outDir, rawEpochNorm, baseMask);
     end
     if closeFigures
         close(fh1); close(fh2);
@@ -260,13 +282,14 @@ start = floor(numel(w)/2) + 1;
 an = A(start : start + numel(sig) - 1);
 end
 
-function fh = plotChannel(ch, subID, block, movieNum, ref, tt, freqs, powDB, itpc, thMask, thetaBand, Ntr, outDir)
+function fh = plotChannel(ch, subID, block, movieNum, ref, tt, freqs, powDB, itpc, thMask, thetaBand, Ntr, outDir, powUnit)
+if nargin < 15, powUnit = 'dB vs baseline'; end
 fh = figure('Color','w','Position',[80 80 1000 800], 'Name', sprintf('%s %s saccade-theta', subID, ch));
 % power TFR
 ax1 = subplot(3,1,1);
 imagesc(tt, 1:numel(freqs), powDB); axis xy;
 set(ax1,'YTick',1:6:numel(freqs),'YTickLabel',round(freqs(1:6:end)));
-xline(0,'k--'); cb=colorbar; cb.Label.String='power (dB vs baseline)';
+xline(0,'k--'); cb=colorbar; cb.Label.String=['power (' powUnit ')'];
 clim([-1 1]*max(abs(prctile(powDB(:),[2 98]))));
 ylabel('Freq (Hz)'); title(sprintf('%s b%d m%d — %s (%s) — saccade-locked power (n=%d)', ...
     subID, block, movieNum, ch, ref, Ntr), 'Interpreter','none');
@@ -278,7 +301,7 @@ xline(0,'k--'); cb2=colorbar; cb2.Label.String='ITPC';
 ylabel('Freq (Hz)'); title('Phase reset (ITPC)');
 % theta time courses
 ax3 = subplot(3,1,3);
-yyaxis left;  plot(tt, mean(powDB(thMask,:),1), 'LineWidth',1.2); ylabel('theta power (dB)');
+yyaxis left;  plot(tt, mean(powDB(thMask,:),1), 'LineWidth',1.2); ylabel(['theta power (' powUnit ')']);
 yyaxis right; plot(tt, mean(itpc(thMask,:),1),  'LineWidth',1.2); ylabel('theta ITPC');
 xline(0,'k--'); grid on; xlabel('time from saccade onset (s)');
 title(sprintf('Theta band %g–%g Hz', thetaBand(1), thetaBand(2)));
@@ -354,7 +377,7 @@ T    = sortrows(T, {'sh','n'});                 % unprimed and primed grouped, i
 chans = reshape(cellstr(T.lab), 1, []);
 end
 
-function s = surrogateThetaTest(thetaSig, locIdx, win, baseMask, tt, nSamp, nSurr)
+function s = surrogateThetaTest(thetaSig, locIdx, win, baseMask, tt, nSamp, nSurr, powerNorm)
 % Circular-shift surrogate null for theta ITPC and theta power at t=0.
 % Preserves the exact saccade sequence (and thus ISI structure / rhythmicity);
 % only the alignment to the neural data is randomized. Answers: does the real
@@ -363,7 +386,7 @@ function s = surrogateThetaTest(thetaSig, locIdx, win, baseMask, tt, nSamp, nSur
 an   = hilbertAnalytic(thetaSig);         % analytic theta signal (1 x nSamp)
 ph   = angle(an);  pw = abs(an).^2;
 i0   = find(tt >= 0, 1);                   % index of t=0 in the epoch
-mkPow = @(idxset) localThetaMetrics(ph, pw, idxset, win, baseMask, i0);
+mkPow = @(idxset) localThetaMetrics(ph, pw, idxset, win, baseMask, i0, powerNorm);
 [obsIt, obsPo] = mkPow(locIdx);
 lo = max(win)+1; hi = nSamp - max(abs(win)) - 1;    % shift range keeps epochs in-bounds
 nullIt = zeros(nSurr,1); nullPo = zeros(nSurr,1);
@@ -387,18 +410,27 @@ if obsPo >= nullCtr, s.pow_dir = 'increase'; else, s.pow_dir = 'decrease'; end
 s.pow_dB = obsPo;                 % observed theta power at t=0 (dB vs baseline)
 end
 
-function [itpc0, pow0] = localThetaMetrics(ph, pw, idxset, win, baseMask, i0)
-% ITPC and baseline-normalized power at t=0, averaged over the theta analytic.
+function [itpc0, pow0] = localThetaMetrics(ph, pw, idxset, win, baseMask, i0, powerNorm)
+% ITPC and baseline-normalized theta power at t=0.
+% Power normalization matches the main TFR: 'db' (ratio) or 'zscore' (SDs from
+% baseline, using per-trial baseline mean/std averaged across trials).
 E = 0; P = zeros(1, numel(win));
+bMu = 0; bSd = 0; n = numel(idxset);
 for s = idxset(:)'
     idx = s + win;
+    epPw = pw(idx);
     E = E + exp(1i*ph(idx));
-    P = P + pw(idx);
+    P = P + epPw;
+    bMu = bMu + mean(epPw(baseMask));
+    bSd = bSd + std(epPw(baseMask));
 end
-n = numel(idxset);
-E = E / n; P = P / n;
+E = E / n; P = P / n; bMu = bMu / n; bSd = bSd / n;
 itpc0 = abs(E(i0));
-pow0  = 10*log10(P(i0) / mean(P(baseMask)));
+if strcmpi(powerNorm, 'zscore')
+    pow0 = (P(i0) - bMu) / bSd;
+else
+    pow0 = 10*log10(P(i0) / mean(P(baseMask)));
+end
 end
 
 function an = hilbertAnalytic(x)
@@ -475,43 +507,55 @@ png = fullfile(outDir, sprintf('%s_b%d_m%d_%s_deconv.png', subID, block, movieNu
 try, exportgraphics(gcf, png, 'Resolution',150); catch, print(gcf, png, '-dpng'); end
 end
 
-function fh = plotRawEpochs(ch, subID, block, movieNum, ref, tt, rawEp, erp, Ntr, outDir)
-% Raw (post-notch, referenced) single-trial epochs, baseline-subtracted, shown
-% two ways: an ERP-image (trials stacked as a heatmap) and a faint single-trial
-% line overlay — with the average on top of both.
+function fh = plotRawEpochs(ch, subID, block, movieNum, ref, tt, rawEp, erp, Ntr, outDir, rawNorm, baseMask)
+% Raw (post-notch, referenced) single-trial epochs shown two ways: an ERP-image
+% and a faint single-trial overlay, with the average on top of both.
+% rawNorm: 'uv' (baseline-subtracted microvolts) | 'zscore' (each trial divided
+% by its own std, for comparing shape when trial amplitudes differ widely).
+if nargin < 11 || isempty(rawNorm), rawNorm = 'uv'; end
+if strcmpi(rawNorm, 'zscore')
+    ep = (rawEp - mean(rawEp(:,baseMask),2)) ./ std(rawEp,0,2);
+    avgTrace = mean(ep,1); unitStr = 'z (per-trial)';
+else
+    ep = rawEp; avgTrace = erp; unitStr = '\muV';
+end
 fh = figure('Color','w','Position',[120 120 1000 900], ...
     'Name', sprintf('%s %s raw epochs', subID, ch));
 
 % --- ERP-image: trials x time heatmap -------------------------------------
 ax1 = subplot(3,1,1);
-imagesc(tt, 1:Ntr, rawEp);
-clim([-1 1] * prctile(abs(rawEp(:)), 98));    % robust symmetric color scale
-colormap(ax1, redblueLocal()); cb = colorbar; cb.Label.String = '\muV';
+imagesc(tt, 1:Ntr, ep);
+clim([-1 1] * prctile(abs(ep(:)), 98));
+colormap(ax1, redblueLocal()); cb = colorbar; cb.Label.String = unitStr;
 xline(0,'k--','LineWidth',1);
 ylabel('saccade (trial #)');
-title(sprintf('%s b%d m%d — %s (%s) — raw epochs (post-notch, n=%d)', ...
-    subID, block, movieNum, ch, ref, Ntr), 'Interpreter','none');
+title(sprintf('%s b%d m%d — %s (%s) — raw epochs (post-notch, n=%d, %s)', ...
+    subID, block, movieNum, ch, ref, Ntr, unitStr), 'Interpreter','none');
 
 % --- single-trial line overlay --------------------------------------------
 ax2 = subplot(3,1,2); hold on;
-step = max(1, round(Ntr/150));                 % cap drawn lines for legibility
+step = max(1, round(Ntr/150));
 for it = 1:step:Ntr
-    plot(tt, rawEp(it,:), 'Color', [0 0 0 0.06], 'LineWidth', 0.5);
+    plot(tt, ep(it,:), 'Color', [0 0 0 0.06], 'LineWidth', 0.5);
 end
-plot(tt, erp, 'r', 'LineWidth', 1.6);
+plot(tt, avgTrace, 'r', 'LineWidth', 1.6);
 xline(0,'k--'); yline(0,'-','Color',[.7 .7 .7]);
-ylim([-1 1]*prctile(abs(rawEp(:)),99));
-ylabel('\muV'); title('Single-trial overlay (red = average)');
+ylim([-1 1]*prctile(abs(ep(:)),99));
+ylabel(unitStr); title('Single-trial overlay (red = average)');
 
 % --- average alone --------------------------------------------------------
 ax3 = subplot(3,1,3);
-plot(tt, erp, 'r', 'LineWidth', 1.6); hold on;
+plot(tt, avgTrace, 'r', 'LineWidth', 1.6); hold on;
 xline(0,'k--'); yline(0,'-','Color',[.7 .7 .7]); grid on;
-xlabel('time from saccade onset (s)'); ylabel('\muV'); title('Average');
+xlabel('time from saccade onset (s)'); ylabel(unitStr); title('Average');
 
 linkaxes([ax2 ax3],'x'); xlim([tt(1) tt(end)]);
 png = fullfile(outDir, sprintf('%s_b%d_m%d_%s_raw_epochs.png', subID, block, movieNum, regexprep(ch,'[^A-Za-z0-9]','_')));
 try, exportgraphics(gcf, png, 'Resolution',150); catch, print(gcf, png, '-dpng'); end
+end
+
+function out = ternary(cond, a, b)
+if cond, out = a; else, out = b; end
 end
 
 function cmap = redblueLocal(n)
