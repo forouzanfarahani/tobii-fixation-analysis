@@ -301,7 +301,9 @@ want  = upper(string(shanks(:)'));
 sh    = strings(numel(labels),1);
 num   = nan(numel(labels),1);
 for i = 1:numel(labels)
-    tok = regexp(labels{i}, '^([A-Za-z]+''?)(\d+)$', 'tokens', 'once');
+    % parse shank+number at the START of the label so this works for single
+    % contacts ('B3') and bipolar pairs ('B3-B4', "B'3-B'4") alike
+    tok = regexp(labels{i}, '^([A-Za-z]+''?)(\d+)', 'tokens', 'once');
     if ~isempty(tok), sh(i) = tok{1}; num(i) = str2double(tok{2}); end
 end
 base = erase(sh, "'");                          % strip prime -> base letter(s)
