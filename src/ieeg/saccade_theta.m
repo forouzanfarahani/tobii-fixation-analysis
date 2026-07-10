@@ -23,7 +23,8 @@ clear; clc; close all;
 subID       = 'NY703_2';
 block       = 1;
 movieNum    = 1;
-channels    = {'B16','B17'};      % channel labels (after referencing)
+channels    = {'B3','B4'};        % channel labels (after referencing). For the
+                                  % primed shank use doubled quotes: {'B''3','B''4'} = B'3,B'4
 referencing = 'median';           % keeps labels unchanged (CMR)
 applyNotch  = true;
 
@@ -141,6 +142,19 @@ for kc = 1:numel(channels)
     end
     fprintf('Channel %s: %d freqs x %d trials...\n', channels{kc}, nFreq, numel(locIdx));
 
+    % theta-band-filtered continuous trace (zero-phase, SOS for stability)
+    thetaSig = bandpassTheta(sig, fs, thetaBand);
+
+    % collect broadband and theta epochs (baseline-subtracted) for the ERP figure
+    Ntr    = numel(locIdx);
+    rawEp  = zeros(Ntr, nT);
+    thEp   = zeros(Ntr, nT);
+    for it = 1:Ntr
+        idx = locIdx(it) + win;
+        r = sig(idx);      rawEp(it,:) = r - mean(r(baseMask));
+        h = thetaSig(idx); thEp(it,:)  = h - mean(h(baseMask));
+    end
+
     sumP = zeros(nFreq, nT);          % power accumulator
     sumE = zeros(nFreq, nT);          % phase accumulator (complex)
     for fi = 1:nFreq
@@ -152,17 +166,23 @@ for kc = 1:numel(channels)
             sumE(fi,:) = sumE(fi,:) + exp(1i*ph(idx));
         end
     end
-    Ntr   = numel(locIdx);
     avgP  = sumP / Ntr;
     base  = mean(avgP(:, baseMask), 2);                 % per-freq baseline
     powDB = 10*log10(avgP ./ base);
     itpc  = abs(sumE) / Ntr;
 
+    % broadband ERP and theta average (+ SEM across saccades)
+    erp    = mean(rawEp, 1);   erpSem = std(rawEp, 0, 1) / sqrt(Ntr);
+    thAvg  = mean(thEp,  1);   thSem  = std(thEp,  0, 1) / sqrt(Ntr);
+
     results(end+1) = struct('channel',channels{kc},'powerDB',powDB, ...
-        'itpc',itpc,'freqs',freqs,'t',tt,'nTrials',Ntr); %#ok<SAGROW>
+        'itpc',itpc,'freqs',freqs,'t',tt,'nTrials',Ntr, ...
+        'erp',erp,'erpSem',erpSem,'thetaAvg',thAvg,'thetaSem',thSem); %#ok<SAGROW>
 
     plotChannel(channels{kc}, subID, block, movieNum, referencing, ...
         tt, freqs, powDB, itpc, thMask, thetaBand, Ntr, outDir);
+    plotTraces(channels{kc}, subID, block, movieNum, referencing, ...
+        tt, erp, erpSem, thAvg, thSem, thetaBand, Ntr, outDir);
 end
 
 %% Save ---------------------------------------------------------------------
@@ -209,4 +229,50 @@ linkaxes([ax1 ax2 ax3],'x'); xlim([tt(1) tt(end)]);
 
 png = fullfile(outDir, sprintf('%s_b%d_m%d_%s_saccade_theta.png', subID, block, movieNum, ch));
 try, exportgraphics(gcf, png, 'Resolution',150); catch, print(gcf, png, '-dpng'); end
+end
+
+function y = bandpassTheta(sig, fs, band)
+% Zero-phase theta bandpass. 4th-order Butterworth via SOS (stable at high fs),
+% with a plain [b,a] fallback for older MATLAB.
+try
+    [z,p,k] = butter(4, band/(fs/2), 'bandpass');
+    sos = zp2sos(z,p,k);
+    y = filtfilt(sos, 1, sig);
+catch
+    [b,a] = butter(4, band/(fs/2), 'bandpass');
+    y = filtfilt(b, a, sig);
+end
+end
+
+function plotTraces(ch, subID, block, movieNum, ref, tt, erp, erpSem, thAvg, thSem, thetaBand, Ntr, outDir)
+% Companion figure: broadband saccade-locked ERP and theta-filtered average,
+% each with a +/- SEM band. Baseline-subtracted per epoch.
+figure('Color','w','Position',[100 100 900 650], ...
+    'Name', sprintf('%s %s saccade traces', subID, ch));
+
+ax1 = subplot(2,1,1);
+shadedBand(tt, erp, erpSem, [0 0.2 0.6]); hold on;
+plot(tt, erp, 'Color', [0 0.2 0.6], 'LineWidth', 1.4);
+xline(0,'k--'); yline(0,'-','Color',[.7 .7 .7]);
+ylabel('voltage (\muV)'); grid on;
+title(sprintf('%s b%d m%d — %s (%s) — saccade-locked ERP (broadband, n=%d)', ...
+    subID, block, movieNum, ch, ref, Ntr), 'Interpreter','none');
+
+ax2 = subplot(2,1,2);
+shadedBand(tt, thAvg, thSem, [0.75 0.25 0]); hold on;
+plot(tt, thAvg, 'Color', [0.75 0.25 0], 'LineWidth', 1.4);
+xline(0,'k--'); yline(0,'-','Color',[.7 .7 .7]);
+ylabel('voltage (\muV)'); xlabel('time from saccade onset (s)'); grid on;
+title(sprintf('Theta-filtered average (%g–%g Hz)', thetaBand(1), thetaBand(2)));
+
+linkaxes([ax1 ax2],'x'); xlim([tt(1) tt(end)]);
+png = fullfile(outDir, sprintf('%s_b%d_m%d_%s_saccade_traces.png', subID, block, movieNum, ch));
+try, exportgraphics(gcf, png, 'Resolution',150); catch, print(gcf, png, '-dpng'); end
+end
+
+function shadedBand(t, m, e, c)
+% Filled +/- SEM band.
+t = t(:)'; m = m(:)'; e = e(:)';
+fill([t fliplr(t)], [m+e fliplr(m-e)], c, 'FaceAlpha', 0.20, ...
+     'EdgeColor', 'none', 'HandleVisibility','off');
 end
