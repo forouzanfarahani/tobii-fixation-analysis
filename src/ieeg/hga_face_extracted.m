@@ -32,7 +32,11 @@ moviesToRun = [];                 % [] = all movies
 shanks      = {'A','B','C','D','E','F'};   % base letters; primes auto-included
 epochWindow = [-0.4 0.6];         % s around fixation onset
 baselineWin = [-0.2 -0.05];       % s, pre-fixation baseline
-excludeAmbiguous = true;
+ambiguousMode = 'exclude';        % how to treat borderline (ambiguous) fixations:
+                                  %   'exclude' = drop them (cleanest, default)
+                                  %   'face'    = count ambiguous as ON-face
+                                  %   'nonface' = count ambiguous as non-face
+                                  % (ignored if the _face.csv has no 'ambiguous' column)
 requireInMovie   = true;
 minFixDurMs = 0;                  % drop fixations shorter than this (0 = off; ~100 recommended)
 gridHz      = 256;                % resample grid for epochs (HGA is a smooth envelope)
@@ -120,12 +124,20 @@ for si = 1:numel(subjects)
         fcsv = fullfile(faceDir, sprintf('%s_movie_block_%d_movie_%d_face.csv', esub, blk, mov));
         if exist(fcsv,'file')~=2, warning('  no _face.csv for b%dm%d (%s)', blk, mov, fcsv); continue; end
         Fx = readtable(fcsv);
+        hasAmb = ismember('ambiguous', Fx.Properties.VariableNames);
+        amb = false(height(Fx),1);
+        if hasAmb, amb = logical(Fx.ambiguous); end
         keep = true(height(Fx),1);
-        if excludeAmbiguous, keep = keep & ~logical(Fx.ambiguous); end
+        if strcmpi(ambiguousMode,'exclude'), keep = keep & ~amb; end
         if requireInMovie && ismember('in_movie',Fx.Properties.VariableNames), keep = keep & logical(Fx.in_movie); end
         if minFixDurMs>0 && ismember('dur_ms',Fx.Properties.VariableNames), keep = keep & Fx.dur_ms>=minFixDurMs; end
-        Fx = Fx(keep,:);
+        Fx = Fx(keep,:); amb = amb(keep);
         onF = logical(Fx.on_face);
+        switch lower(ambiguousMode)
+            case 'face',    onF = onF | amb;    % ambiguous counted as ON-face
+            case 'nonface', onF = onF & ~amb;   % ambiguous counted as non-face
+            % 'exclude' already removed the ambiguous fixations above
+        end
 
         % epoch precomputed HGA at each fixation onset (movie-relative clock)
         [epF, nfF] = epochFix(HGA, et, rowsThis, Fx.onset_s(onF),  timeRel, baseMask);
