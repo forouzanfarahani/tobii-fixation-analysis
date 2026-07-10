@@ -300,6 +300,7 @@ for s = 1:numel(shanks)
 end
 end
 
+function plotGrand(faceEp, nonEp, tt, sub, outDir)
 % grand average across all selected channels and trials
 fM=mean(faceEp,[1 3],'omitnan'); fS=std(mean(faceEp,3,'omitnan'),0,1,'omitnan')/sqrt(size(faceEp,1));
 nM=mean(nonEp,[1 3],'omitnan');  nS=std(mean(nonEp,3,'omitnan'),0,1,'omitnan')/sqrt(size(nonEp,1));
