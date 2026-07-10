@@ -33,7 +33,8 @@ epochWin    = [-0.2 0.6];         % s around fixation onset
 baseWin     = [-0.2 -0.05];       % s, baseline for HGA normalization
 hgaFreqs    = 70:10:150;          % HGA sub-band edges (10-Hz bands, matches lab my_hga)
 firOrder    = 300;                % FIR order for sub-band filters (lab my_hga default)
-bandNorm    = 'mean';             % per-band combine norm: 'mean'|'zscore'|'dB' (lab my_hga)
+bandNorm    = 'zscore';           % per-band 1/f correction: z-score each band before averaging
+                                  % ('mean'|'zscore'|'dB'; zscore accounts for 1/f, recommended)
 powerNorm   = 'zscore';           % epoch baseline norm: 'zscore' (SDs from baseline) | 'db'
 excludeAmbiguous = true;          % drop borderline on/off-face fixations
 requireInMovie   = true;          % keep only fixations inside the movie frame
