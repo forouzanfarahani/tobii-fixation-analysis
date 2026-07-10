@@ -200,11 +200,12 @@ for kc = 1:numel(channels)
 
     % --- Stage 1: circular-shift surrogate null for theta ITPC & power at t=0 ---
     surr = struct('p_itpc',NaN,'p_pow',NaN,'obs_itpc',NaN,'obs_pow',NaN, ...
-                  'null_itpc',[],'null_pow',[]);
+                  'null_itpc',[],'null_pow',[],'pow_dir','','pow_dB',NaN);
     if runSurrogate
         surr = surrogateThetaTest(thetaSig, locIdx, win, baseMask, tt, ...
                                   size(data,2), nSurrogate);
-        fprintf('   surrogate: theta ITPC p=%.3f, theta power p=%.3f\n', surr.p_itpc, surr.p_pow);
+        fprintf('   surrogate: theta ITPC p=%.3f | theta power p=%.3f (%s, %+.2f dB)\n', ...
+            surr.p_itpc, surr.p_pow, surr.pow_dir, surr.pow_dB);
     end
 
     % --- Stage 2: overlap-corrected response (deconvolution) -------------------
@@ -364,8 +365,16 @@ for k = 1:nSurr
 end
 s.obs_itpc  = obsIt;  s.obs_pow = obsPo;
 s.null_itpc = nullIt; s.null_pow = nullPo;
+% ITPC is one-sided (a reset can only increase phase concentration)
 s.p_itpc = (sum(nullIt >= obsIt) + 1) / (nSurr + 1);
-s.p_pow  = (sum(nullPo <= obsPo) + 1) / (nSurr + 1);   % power effect here is a DECREASE
+% Power is TWO-SIDED: the saccade-locked change could be a decrease OR increase.
+% p = fraction of surrogates at least as extreme (either tail) as observed,
+% measured from the null center; sign reported separately.
+nullCtr  = median(nullPo);
+obsDev   = abs(obsPo - nullCtr);
+s.p_pow  = (sum(abs(nullPo - nullCtr) >= obsDev) + 1) / (nSurr + 1);
+if obsPo >= nullCtr, s.pow_dir = 'increase'; else, s.pow_dir = 'decrease'; end
+s.pow_dB = obsPo;                 % observed theta power at t=0 (dB vs baseline)
 end
 
 function [itpc0, pow0] = localThetaMetrics(ph, pw, idxset, win, baseMask, i0)
