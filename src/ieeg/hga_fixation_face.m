@@ -21,11 +21,11 @@
 clear; clc; close all;
 
 %% Settings -----------------------------------------------------------------
-subID       = 'NY703_2';
-block       = 1;
-movieNum    = 1;
+subID       = 'NY962';
+block       = 2;
+movieNum    = 2;
 shanks      = {'A','B','C','D','E','F'};   % base letters; primes auto-included
-referencing = 'median';           % 'monopolar' | 'median' (CMR) | 'bipolar' | 'laplacian'
+referencing = 'laplacian';           % 'monopolar' | 'median' (CMR) | 'bipolar' | 'laplacian'
 applyNotch  = true;
 closeFigures= true;
 
