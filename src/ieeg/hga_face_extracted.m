@@ -152,7 +152,7 @@ for si = 1:numel(subjects)
             'nonMean',nM,'nonSem',nS,'diff',fM-nM,'clusters',cl);
     end
 
-    plotPerChannel(res, timeRel, selLabels, nPlotChannels, [sub selTag], outDir);
+    plotPerShank(faceEp, nonEp, selLabels, timeRel, [sub selTag], outDir);
     plotGrand(faceEp, nonEp, timeRel, [sub selTag], outDir);
     save(fullfile(outDir, sprintf('%s%s_hga_face_extracted.mat', sub, selTag)), ...
         'res','timeRel','selLabels','nFace','nNon','epochWindow','baselineWin');
@@ -216,30 +216,48 @@ while i<=n
 end
 end
 
-function plotPerChannel(res, tt, labs, picks, sub, outDir)
-if isempty(picks), picks = 1:numel(res); end
-picks = picks(picks<=numel(res));
-nc=2; nr=ceil(numel(picks)/nc);
-fh=figure('Color','w','Position',[60 60 560*nc 260*nr],'Name',sprintf('%s HGA face/nonface',sub));
-tl=tiledlayout(nr,nc,'Padding','compact','TileSpacing','compact');
-for k=1:numel(picks)
-    ch=picks(k); r=res(ch); ax=nexttile; hold(ax,'on');
-    shaded(ax,tt,r.faceMean,r.faceSem,[0 0 0]);
-    shaded(ax,tt,r.nonMean, r.nonSem, [0.25 0.45 0.95]);
-    hf=plot(ax,tt,r.faceMean,'k','LineWidth',1.5);
-    hn=plot(ax,tt,r.nonMean,'Color',[0.25 0.45 0.95],'LineWidth',1.5);
+function plotPerShank(faceEp, nonEp, labs, tt, sub, outDir)
+% Average channels within each shank, one subplot per shank. faceEp/nonEp are
+% trials x time x channel; labs are the channel labels (parallel to dim 3).
+sh = strings(numel(labs),1);
+for i=1:numel(labs)
+    tok = regexp(labs{i}, '^([A-Za-z]+''?)\d+', 'tokens','once');
+    if ~isempty(tok), sh(i)=tok{1}; end
+end
+shanks = unique(sh(sh~=""), 'stable');
+nS = numel(shanks);
+nc = 2; nr = ceil(nS/nc);
+fh = figure('Color','w','Position',[60 60 620*nc 230*nr], ...
+    'Name', sprintf('%s HGA per shank', sub));
+tl = tiledlayout(nr, nc, 'Padding','compact','TileSpacing','compact');
+nFace = size(faceEp,1); nNon = size(nonEp,1);
+for s = 1:nS
+    ci = find(sh == shanks(s));                 % channels on this shank
+    % average across channels within shank, per trial -> trials x time
+    Af = mean(faceEp(:,:,ci), 3, 'omitnan');
+    Bn = mean(nonEp(:,:,ci),  3, 'omitnan');
+    fM = mean(Af,1,'omitnan'); fS = std(Af,0,1,'omitnan')/sqrt(nFace);
+    nM = mean(Bn,1,'omitnan'); nS2 = std(Bn,0,1,'omitnan')/sqrt(nNon);
+    ax = nexttile; hold(ax,'on');
+    shaded(ax,tt,fM,fS,[0 0 0]);
+    shaded(ax,tt,nM,nS2,[0.25 0.45 0.95]);
+    hf=plot(ax,tt,fM,'k','LineWidth',1.5);
+    hn=plot(ax,tt,nM,'Color',[0.25 0.45 0.95],'LineWidth',1.5);
+    % cluster test on the shank-averaged contrast
+    cl = clusterPermTest(Af, Bn, 1000, 0.05);
     yl=ylim(ax);
-    for i=1:numel(r.clusters)
-        if r.clusters(i).p<0.05, rr=r.clusters(i).range; xr=tt(rr(1):rr(2));
+    for i=1:numel(cl)
+        if cl(i).p<0.05, rr=cl(i).range; xr=tt(rr(1):rr(2));
             patch(ax,[xr fliplr(xr)],[repmat(yl(1),1,numel(xr)) repmat(yl(2),1,numel(xr))],...
                 [1 .85 .2],'FaceAlpha',.3,'EdgeColor','none','HandleVisibility','off'); end
     end
-    xline(ax,0,':'); yline(ax,0,':'); title(ax,labs{ch},'Interpreter','none');
-    if k==1, legend([hf hn],{'face','non-face'},'Location','best','Box','off'); end
+    xline(ax,0,':'); yline(ax,0,':');
+    title(ax, sprintf('%s  (%d contacts)', shanks(s), numel(ci)), 'Interpreter','none');
+    if s==1, legend([hf hn],{'face','non-face'},'Location','best','Box','off'); end
 end
 xlabel(tl,'time from fixation onset (s)'); ylabel(tl,'HGA (baseline-corrected)');
-title(tl,sprintf('%s — HGA per channel (face vs non-face)',sub),'Interpreter','none');
-exportFig(fh, fullfile(outDir,sprintf('%s_hga_face_perchannel.png',sub)));
+title(tl, sprintf('%s — HGA per shank (channels averaged, face vs non-face)', sub), 'Interpreter','none');
+exportFig(fh, fullfile(outDir, sprintf('%s_hga_face_pershank.png', sub)));
 end
 
 function plotGrand(faceEp, nonEp, tt, sub, outDir)
