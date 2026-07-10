@@ -153,6 +153,7 @@ for si = 1:numel(subjects)
     end
 
     plotPerShank(faceEp, nonEp, selLabels, timeRel, [sub selTag], outDir);
+    plotShankChannels(res, timeRel, selLabels, [sub selTag], outDir);
     plotGrand(faceEp, nonEp, timeRel, [sub selTag], outDir);
     save(fullfile(outDir, sprintf('%s%s_hga_face_extracted.mat', sub, selTag)), ...
         'res','timeRel','selLabels','nFace','nNon','epochWindow','baselineWin');
@@ -260,7 +261,45 @@ title(tl, sprintf('%s — HGA per shank (channels averaged, face vs non-face)', 
 exportFig(fh, fullfile(outDir, sprintf('%s_hga_face_pershank.png', sub)));
 end
 
-function plotGrand(faceEp, nonEp, tt, sub, outDir)
+function plotShankChannels(res, tt, labs, sub, outDir)
+% One FIGURE per shank; within it, each channel on that shank is its own
+% subplot (face vs non-face, mean +/- SEM), like the NY946 per-channel layout
+% but grouped and kept legible. Significant clusters shaded.
+sh = strings(numel(labs),1);
+for i=1:numel(labs)
+    tok = regexp(labs{i}, '^([A-Za-z]+''?)\d+', 'tokens','once');
+    if ~isempty(tok), sh(i)=tok{1}; end
+end
+shanks = unique(sh(sh~=""), 'stable');
+for s = 1:numel(shanks)
+    ci = find(sh == shanks(s));            % channel indices on this shank
+    nch = numel(ci);
+    nc = 2; nr = ceil(nch/nc);
+    fh = figure('Color','w','Position',[40 40 720*nc min(260*nr,1500)], ...
+        'Name', sprintf('%s shank %s channels', sub, shanks(s)));
+    tl = tiledlayout(nr, nc, 'Padding','compact','TileSpacing','compact');
+    for k = 1:nch
+        r = res(ci(k)); ax = nexttile; hold(ax,'on');
+        shaded(ax,tt,r.faceMean,r.faceSem,[0 0 0]);
+        shaded(ax,tt,r.nonMean, r.nonSem, [0.25 0.45 0.95]);
+        hf=plot(ax,tt,r.faceMean,'k','LineWidth',1.4);
+        hn=plot(ax,tt,r.nonMean,'Color',[0.25 0.45 0.95],'LineWidth',1.4);
+        yl=ylim(ax);
+        for i=1:numel(r.clusters)
+            if r.clusters(i).p<0.05, rr=r.clusters(i).range; xr=tt(rr(1):rr(2));
+                patch(ax,[xr fliplr(xr)],[repmat(yl(1),1,numel(xr)) repmat(yl(2),1,numel(xr))],...
+                    [1 .85 .2],'FaceAlpha',.3,'EdgeColor','none','HandleVisibility','off'); end
+        end
+        xline(ax,0,':'); yline(ax,0,':'); title(ax,r.channel,'Interpreter','none');
+        if k==1, legend([hf hn],{'face','non-face'},'Location','best','Box','off'); end
+    end
+    xlabel(tl,'time from fixation onset (s)'); ylabel(tl,'HGA (baseline-corrected)');
+    title(tl, sprintf('%s — shank %s (face vs non-face per channel)', sub, shanks(s)), 'Interpreter','none');
+    safeName = regexprep(shanks(s), '[^A-Za-z0-9]', 'p');   % A' -> Ap for filename
+    exportFig(fh, fullfile(outDir, sprintf('%s_hga_face_shank_%s.png', sub, safeName)));
+end
+end
+
 % grand average across all selected channels and trials
 fM=mean(faceEp,[1 3],'omitnan'); fS=std(mean(faceEp,3,'omitnan'),0,1,'omitnan')/sqrt(size(faceEp,1));
 nM=mean(nonEp,[1 3],'omitnan');  nS=std(mean(nonEp,3,'omitnan'),0,1,'omitnan')/sqrt(size(nonEp,1));
