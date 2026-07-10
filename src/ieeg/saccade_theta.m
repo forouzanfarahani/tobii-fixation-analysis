@@ -42,7 +42,9 @@ isiGate     = 0.3;                % s — min inter-saccade interval to keep (0 
 gateSide    = 'prev';             % 'prev' | 'next' | 'both' — which neighbour must be clear
 freqRange   = [2 30];             % Hz
 nFreq       = 40;                 % log-spaced frequencies
-nCyclesRange= [3 8];              % Morlet cycles: low-freq -> high-freq
+nCycles     = 7;                  % Morlet cycles. Scalar = fixed (matches lab
+                                  % time_freq_wavelet.m). A [lo hi] pair = variable
+                                  % across frequency (e.g. [3 8]).
 thetaBand   = [4 8];              % Hz
 powerNorm   = 'zscore';           % 'db' (10log10 ratio) | 'zscore' (SDs from baseline)
 rawEpochNorm= 'uv';               % raw-epoch image: 'uv' (baseline-subtracted) | 'zscore' (per-trial)
@@ -151,7 +153,11 @@ end
 
 %% TFR setup ----------------------------------------------------------------
 freqs   = logspace(log10(freqRange(1)), log10(freqRange(2)), nFreq);
-nCyc    = linspace(nCyclesRange(1), nCyclesRange(2), nFreq);
+if isscalar(nCycles)
+    nCyc = repmat(nCycles, 1, nFreq);          % fixed cycles (lab convention)
+else
+    nCyc = linspace(nCycles(1), nCycles(2), nFreq);   % variable across frequency
+end
 baseMask= tt >= baseWin(1) & tt <= baseWin(2);
 thMask  = freqs >= thetaBand(1) & freqs <= thetaBand(2);
 

@@ -31,8 +31,10 @@ closeFigures= true;
 
 epochWin    = [-0.2 0.6];         % s around fixation onset
 baseWin     = [-0.2 -0.05];       % s, baseline for HGA normalization
-hgaBands    = [70 90; 90 110; 110 130; 130 150];   % Hz sub-bands (averaged)
-powerNorm   = 'zscore';           % 'zscore' (SDs from baseline) | 'db'
+hgaFreqs    = 70:10:150;          % HGA sub-band edges (10-Hz bands, matches lab my_hga)
+firOrder    = 300;                % FIR order for sub-band filters (lab my_hga default)
+bandNorm    = 'mean';             % per-band combine norm: 'mean'|'zscore'|'dB' (lab my_hga)
+powerNorm   = 'zscore';           % epoch baseline norm: 'zscore' (SDs from baseline) | 'db'
 excludeAmbiguous = true;          % drop borderline on/off-face fixations
 requireInMovie   = true;          % keep only fixations inside the movie frame
 nPerm       = 1000;               % permutations for the cluster test
@@ -115,7 +117,7 @@ for kc = 1:numel(channels)
     sig = data(ci, :);
     if any(~isfinite(sig)), warning('Channel "%s" has NaN/Inf — skipping', channels{kc}); continue; end
 
-    hga = computeHGA(sig, fs, hgaBands);          % continuous multi-band HGA (z per band)
+    hga = computeHGA(sig, fs, hgaFreqs, firOrder, bandNorm);   % continuous HGA (lab my_hga recipe)
 
     faceEp = epochNorm(hga, faceIdx, win, baseMask, powerNorm);
     nonEp  = epochNorm(hga, nonIdx,  win, baseMask, powerNorm);
@@ -139,25 +141,32 @@ for kc = 1:numel(channels)
 end
 
 save(fullfile(outDir, sprintf('%s_b%d_m%d_hga_face.mat', subID, block, movieNum)), ...
-    'results','channels','referencing','epochWin','baseWin','hgaBands','powerNorm');
+    'results','channels','referencing','epochWin','baseWin','hgaFreqs','firOrder','bandNorm','powerNorm');
 fprintf('Saved -> %s\n', fullfile(outDir, sprintf('%s_b%d_m%d_hga_face.mat', subID, block, movieNum)));
 
 %% ======================= local functions ================================
-function hga = computeHGA(sig, fs, bands)
-% Broadband high-gamma: per sub-band analytic power, z-scored over time, then
-% averaged across bands (avoids 1/f bias where low bands dominate).
-N = numel(sig); hga = zeros(1,N);
-for b = 1:size(bands,1)
-    try
-        [z,p,k] = butter(4, bands(b,:)/(fs/2), 'bandpass'); sos = zp2sos(z,p,k);
-        bp = filtfilt(sos, 1, sig);
-    catch
-        [bb,aa] = butter(4, bands(b,:)/(fs/2), 'bandpass'); bp = filtfilt(bb, aa, sig);
-    end
-    pw = abs(hilbertLocal(bp)).^2;
-    hga = hga + (pw - mean(pw)) / std(pw);
+function hga = computeHGA(sig, fs, freqs, firOrder, bandNorm)
+% Broadband high-gamma matching the lab my_hga.m recipe: FIR sub-band filter,
+% Hilbert envelope, normalize each band, average across bands. Uses the lab's
+% my_hga.m directly if it is on the path; otherwise replicates it here.
+if exist('my_hga','file') == 2
+    hga = my_hga(sig, fs, 'freqs', freqs, 'fir_order', firOrder, 'norm_method', bandNorm)';
+    return;
 end
-hga = hga / size(bands,1);
+dat = sig(:);
+nb  = numel(freqs) - 1;
+filt = zeros(numel(dat), nb);
+for fi = 1:nb
+    b = fir1(firOrder, [freqs(fi)/(fs/2) freqs(fi+1)/(fs/2)]);
+    filt(:,fi) = abs(hilbert(filtfilt(b, 1, dat)));       % band envelope (not squared)
+end
+switch lower(bandNorm)
+    case 'mean',   nf = filt ./ mean(filt,1);
+    case 'zscore', nf = (filt - mean(filt,1)) ./ std(filt,0,1);
+    case 'db',     nf = 10*log10(filt);
+    otherwise, error('bandNorm must be ''mean'', ''zscore'', or ''dB''');
+end
+hga = mean(nf, 2)';                                        % 1 x time
 end
 
 function ep = epochNorm(hga, idx, win, baseMask, powerNorm)
@@ -212,12 +221,6 @@ while i <= n
         i = j;
     else, i = i + 1; end
 end
-end
-
-function an = hilbertLocal(x)
-n = numel(x); X = fft(x); h = zeros(1,n);
-if mod(n,2)==0, h([1 n/2+1])=1; h(2:n/2)=2; else, h(1)=1; h(2:(n+1)/2)=2; end
-an = ifft(X .* h);
 end
 
 function chans = expandShanks(labels, shanks)

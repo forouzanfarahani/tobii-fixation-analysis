@@ -12,7 +12,7 @@
 clear; clc; close all;
 
 %% Settings -----------------------------------------------------------------
-subID        = 'NY703_2';
+subID        = 'NY703';
 block        = 1;
 movieNum     = 1;
 applyNotch   = true;
