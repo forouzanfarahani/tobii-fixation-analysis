@@ -148,12 +148,9 @@ fprintf('Saved -> %s\n', fullfile(outDir, sprintf('%s_b%d_m%d_hga_face.mat', sub
 %% ======================= local functions ================================
 function hga = computeHGA(sig, fs, freqs, firOrder, bandNorm)
 % Broadband high-gamma matching the lab my_hga.m recipe: FIR sub-band filter,
-% Hilbert envelope, normalize each band, average across bands. Uses the lab's
-% my_hga.m directly if it is on the path; otherwise replicates it here.
-if exist('my_hga','file') == 2
-    hga = my_hga(sig, fs, 'freqs', freqs, 'fir_order', firOrder, 'norm_method', bandNorm)';
-    return;
-end
+% Hilbert envelope, normalize each band, average across bands. This built-in
+% replicates my_hga exactly and is used by default (avoids depending on the
+% installed my_hga's parameter names, which vary between versions).
 dat = sig(:);
 nb  = numel(freqs) - 1;
 filt = zeros(numel(dat), nb);
