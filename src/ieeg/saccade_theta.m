@@ -46,6 +46,7 @@ runSurrogate = true;    % circular-shift surrogate null for theta ITPC & power a
 nSurrogate   = 500;     % number of circular shifts (500-1000 typical)
 runDeconv    = true;    % overlap-corrected response (unfold if installed, else built-in)
 deconvWin    = [-0.2 0.6];  % s, response kernel support for deconvolution
+runRawEpochs = true;    % figure of raw (post-notch) single-trial epochs + average
 
 % eye-tracking _fix.mat stem. Defaults to subID (fix files carry the same id,
 % e.g. NY703_2). Override eyeSubID only if a subject's fix files differ.
@@ -229,7 +230,16 @@ for kc = 1:numel(channels)
         fh3 = plotDeconv(channels{kc}, subID, block, movieNum, referencing, ...
             dec, tt, erp, thAvg, thetaBand, Ntr, outDir);
     end
-    if closeFigures, close(fh1); close(fh2); if ~isempty(fh3), close(fh3); end; end
+    fh4 = [];
+    if runRawEpochs
+        fh4 = plotRawEpochs(channels{kc}, subID, block, movieNum, referencing, ...
+            tt, rawEp, erp, Ntr, outDir);
+    end
+    if closeFigures
+        close(fh1); close(fh2);
+        if ~isempty(fh3), close(fh3); end
+        if ~isempty(fh4), close(fh4); end
+    end
 end
 
 %% Save ---------------------------------------------------------------------
@@ -463,4 +473,52 @@ title(sprintf('Theta %g–%g Hz: naive vs overlap-corrected', thetaBand(1), thet
 linkaxes([ax1 ax2],'x');
 png = fullfile(outDir, sprintf('%s_b%d_m%d_%s_deconv.png', subID, block, movieNum, regexprep(ch,'[^A-Za-z0-9]','_')));
 try, exportgraphics(gcf, png, 'Resolution',150); catch, print(gcf, png, '-dpng'); end
+end
+
+function fh = plotRawEpochs(ch, subID, block, movieNum, ref, tt, rawEp, erp, Ntr, outDir)
+% Raw (post-notch, referenced) single-trial epochs, baseline-subtracted, shown
+% two ways: an ERP-image (trials stacked as a heatmap) and a faint single-trial
+% line overlay — with the average on top of both.
+fh = figure('Color','w','Position',[120 120 1000 900], ...
+    'Name', sprintf('%s %s raw epochs', subID, ch));
+
+% --- ERP-image: trials x time heatmap -------------------------------------
+ax1 = subplot(3,1,1);
+imagesc(tt, 1:Ntr, rawEp);
+clim([-1 1] * prctile(abs(rawEp(:)), 98));    % robust symmetric color scale
+colormap(ax1, redblueLocal()); cb = colorbar; cb.Label.String = '\muV';
+xline(0,'k--','LineWidth',1);
+ylabel('saccade (trial #)');
+title(sprintf('%s b%d m%d — %s (%s) — raw epochs (post-notch, n=%d)', ...
+    subID, block, movieNum, ch, ref, Ntr), 'Interpreter','none');
+
+% --- single-trial line overlay --------------------------------------------
+ax2 = subplot(3,1,2); hold on;
+step = max(1, round(Ntr/150));                 % cap drawn lines for legibility
+for it = 1:step:Ntr
+    plot(tt, rawEp(it,:), 'Color', [0 0 0 0.06], 'LineWidth', 0.5);
+end
+plot(tt, erp, 'r', 'LineWidth', 1.6);
+xline(0,'k--'); yline(0,'-','Color',[.7 .7 .7]);
+ylim([-1 1]*prctile(abs(rawEp(:)),99));
+ylabel('\muV'); title('Single-trial overlay (red = average)');
+
+% --- average alone --------------------------------------------------------
+ax3 = subplot(3,1,3);
+plot(tt, erp, 'r', 'LineWidth', 1.6); hold on;
+xline(0,'k--'); yline(0,'-','Color',[.7 .7 .7]); grid on;
+xlabel('time from saccade onset (s)'); ylabel('\muV'); title('Average');
+
+linkaxes([ax2 ax3],'x'); xlim([tt(1) tt(end)]);
+png = fullfile(outDir, sprintf('%s_b%d_m%d_%s_raw_epochs.png', subID, block, movieNum, regexprep(ch,'[^A-Za-z0-9]','_')));
+try, exportgraphics(gcf, png, 'Resolution',150); catch, print(gcf, png, '-dpng'); end
+end
+
+function cmap = redblueLocal(n)
+% Diverging blue-white-red colormap centered at 0.
+if nargin < 1, n = 256; end
+half = floor(n/2);
+top = [linspace(0,1,half)', linspace(0,1,half)', ones(half,1)];
+bot = [ones(half,1), linspace(1,0,half)', linspace(1,0,half)'];
+cmap = [top; bot];
 end
