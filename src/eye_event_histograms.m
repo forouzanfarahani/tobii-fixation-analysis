@@ -18,7 +18,13 @@ clear; clc; close all;
 %% Settings -----------------------------------------------------------------
 dataDir  = 'D:\Data\eyetracking_data\sac_fix';   % where the *_fix.mat files live
 outDir   = 'D:\Data\eyetracking_data\eye_histograms';
-nBins    = 40;
+nBins    = 40;             % used only where binWidth below is empty
+% Bin WIDTHS (ms / px). Set a clean multiple of the tracker frame period to
+% avoid a comb/sawtooth artifact from quantized durations. Tobii @120 Hz -> ~8.33
+% ms/frame, so 25 ms = 3 frames divides the grid evenly. Empty [] -> use nBins.
+intervalBinMs  = 25;       % ms (frame-aligned)
+durationBinMs  = 25;       % ms (frame-aligned) — fixes the fixation-duration comb
+amplitudeBin   = [];       % px; [] -> nBins (amplitude isn't frame-quantized)
 % Fixed bin ranges (leave empty [] to auto-set from the pooled data, robustly)
 intervalRange = [0 1000];   % ms
 amplitudeRange = [];        % [] -> auto (units depend on your pipeline; often px)
@@ -65,9 +71,9 @@ for s = 1:numel(subjects)
 end
 
 %% Common bin edges (from pooled data if range not fixed) ------------------
-edgesIv  = makeEdges(vertcat(S.interval),  intervalRange,  nBins);
-edgesAmp = makeEdges(vertcat(S.amplitude), amplitudeRange, nBins);
-edgesDur = makeEdges(vertcat(S.duration),  durationRange,  nBins);
+edgesIv  = makeEdges(vertcat(S.interval),  intervalRange,  nBins, intervalBinMs);
+edgesAmp = makeEdges(vertcat(S.amplitude), amplitudeRange, nBins, amplitudeBin);
+edgesDur = makeEdges(vertcat(S.duration),  durationRange,  nBins, durationBinMs);
 
 if ~exist(outDir,'dir'), mkdir(outDir); end
 
@@ -102,7 +108,7 @@ save(fullfile(outDir,'eye_event_histograms.mat'), 'S', ...
 fprintf('Done. Figures + data in %s\n', outDir);
 
 %% ======================= local functions ================================
-function edges = makeEdges(v, range, nBins)
+function edges = makeEdges(v, range, nBins, binWidth)
 v = v(isfinite(v));
 if ~isempty(range)
     lo = range(1); hi = range(2);
@@ -110,7 +116,12 @@ else                                % robust auto-range: 0 (or min) to 99th pct
     lo = min(0, prctile(v,0.5)); hi = prctile(v, 99);
 end
 if hi <= lo, hi = lo + 1; end
-edges = linspace(lo, hi, nBins+1);
+if nargin >= 4 && ~isempty(binWidth)
+    edges = lo:binWidth:hi;                 % fixed width (frame-aligned)
+    if edges(end) < hi, edges(end+1) = edges(end) + binWidth; end
+else
+    edges = linspace(lo, hi, nBins+1);      % fixed number of bins
+end
 end
 
 function plotHist(ax, edges, h, col, ttl, xl, n)
