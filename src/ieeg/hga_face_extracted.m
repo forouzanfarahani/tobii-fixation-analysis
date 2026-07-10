@@ -24,6 +24,11 @@ clear; clc; close all;
 
 %% Settings -----------------------------------------------------------------
 subjects    = {'NY945'};
+% Restrict to specific blocks/movies, or leave empty [] for ALL (pooled).
+% e.g. blocksToRun = 1; moviesToRun = 2;  runs only block 1 movie 2.
+% e.g. blocksToRun = [1 2]; moviesToRun = [];  runs all movies in blocks 1 & 2.
+blocksToRun = [];                 % [] = all blocks
+moviesToRun = [];                 % [] = all movies
 shanks      = {'A','B','C','D','E','F'};   % base letters; primes auto-included
 epochWindow = [-0.4 0.6];         % s around fixation onset
 baselineWin = [-0.2 -0.05];       % s, pre-fixation baseline
@@ -52,6 +57,9 @@ if ~exist(outDir,'dir'), mkdir(outDir); end
 for si = 1:numel(subjects)
     sub = subjects{si};
     esub = sub; if ~isempty(eyeSubID), esub = eyeSubID; end
+    selTag = '';
+    if ~isempty(blocksToRun), selTag = [selTag '_b' regexprep(num2str(blocksToRun),'\s+','-')]; end
+    if ~isempty(moviesToRun), selTag = [selTag '_m' regexprep(num2str(moviesToRun),'\s+','-')]; end
     fprintf('\n===== %s =====\n', sub);
 
     % find extracted HGA files: <sub>_ecog_block<B>_movie<M>.mat under tasks/
@@ -71,6 +79,8 @@ for si = 1:numel(subjects)
         tok = regexp(ff(fi).name, sprintf('%s_ecog_block(\\d+)_movie(\\d+)\\.mat', sub), 'tokens','once');
         if isempty(tok), continue; end
         blk = str2double(tok{1}); mov = str2double(tok{2});
+        if ~isempty(blocksToRun) && ~ismember(blk, blocksToRun), continue; end
+        if ~isempty(moviesToRun) && ~ismember(mov, moviesToRun), continue; end
 
         Z = load(fp, 'HGA', 'epoch');
         HGA = Z.HGA; et = Z.epoch.time{1}(:)';
@@ -142,9 +152,9 @@ for si = 1:numel(subjects)
             'nonMean',nM,'nonSem',nS,'diff',fM-nM,'clusters',cl);
     end
 
-    plotPerChannel(res, timeRel, selLabels, nPlotChannels, sub, outDir);
-    plotGrand(faceEp, nonEp, timeRel, sub, outDir);
-    save(fullfile(outDir, sprintf('%s_hga_face_extracted.mat', sub)), ...
+    plotPerChannel(res, timeRel, selLabels, nPlotChannels, [sub selTag], outDir);
+    plotGrand(faceEp, nonEp, timeRel, [sub selTag], outDir);
+    save(fullfile(outDir, sprintf('%s%s_hga_face_extracted.mat', sub, selTag)), ...
         'res','timeRel','selLabels','nFace','nNon','epochWindow','baselineWin');
     fprintf('  saved -> %s\n', fullfile(outDir, sprintf('%s_hga_face_extracted.mat', sub)));
 end
