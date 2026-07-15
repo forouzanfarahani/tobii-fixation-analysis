@@ -48,6 +48,12 @@ sacCompThresh   = 5;               % auto-flag components with saccade-lockednes
 componentsToRemove = [];           % [] = use auto-flagged; or set explicit indices after inspecting
 maxAutoRemove   = 3;               % cap on how many components auto-removal will take
 
+% Saccade-locked WAVEFORM diagnostic (to judge oscillation vs transient by eye):
+% plots the saccade-locked average of the broadband signal and the theta-filtered
+% signal per channel, so you can see whether theta-band activity at t=0 is a single
+% deflection (artifact) or several sustained cycles (real oscillation).
+showWaveform = true;
+
 %% Paths --------------------------------------------------------------------
 if ismac
     baseDir = '/Volumes/research/liua05lab/liua05labspace/R01_Naturalistic_learning';
@@ -145,6 +151,40 @@ end
 xlabel(tl2,'time from saccade onset (s)'); ylabel(tl2,'theta power (z vs baseline)');
 title(tl2, sprintf('%s b%d m%d - theta power by artifact method', subID, block, movieNum),'Interpreter','none');
 exportFig(fh2, fullfile(outDir, sprintf('%s_b%d_m%d_theta_power_compare.png', subID, block, movieNum)));
+
+%% ---- Saccade-locked WAVEFORM (oscillation vs transient, by eye) ----------
+if showWaveform
+    % use one method's data (CMR) for the waveform view; broadband + theta-filtered
+    [thetaB, thetaA] = butter(4, thetaBand/(fs/2), 'bandpass');
+    nc = 2; nr = ceil(numel(chanList)/nc);
+    fh3 = figure('Color','w','Position',[50 50 640*nc 240*nr], ...
+        'Name','saccade-locked waveform: broadband + theta-filtered');
+    tl3 = tiledlayout(nr,nc,'Padding','compact','TileSpacing','compact');
+    for kc = 1:numel(chanList)
+        ci = find(strcmp(labCMR, chanList{kc}), 1);
+        ax = nexttile; 
+        if isempty(ci), title(ax,[chanList{kc} ' (missing)']); continue; end
+        sig = datCMR(ci,:);
+        thetaFilt = filtfilt(thetaB, thetaA, sig);   % continuous, then epoch (edge-safe)
+        bb = zeros(numel(sacSamp), numel(win));
+        th = zeros(numel(sacSamp), numel(win));
+        for j=1:numel(sacSamp)
+            bb(j,:) = sig(sacSamp(j)+win);
+            th(j,:) = thetaFilt(sacSamp(j)+win);
+        end
+        bbAvg = mean(bb,1); thAvg = mean(th,1);
+        yyaxis(ax,'left');  plot(ax, tt, bbAvg, 'Color',[0.6 0.6 0.6],'LineWidth',1); 
+        ylabel(ax,'broadband (\muV)');
+        yyaxis(ax,'right'); plot(ax, tt, thAvg, 'k','LineWidth',1.6); 
+        ylabel(ax,'theta-filt (\muV)');
+        ax.YAxis(1).Color=[0.6 0.6 0.6]; ax.YAxis(2).Color='k';
+        xline(ax,0,':'); title(ax, chanList{kc},'Interpreter','none');
+    end
+    xlabel(tl3,'time from saccade onset (s)');
+    title(tl3, sprintf('%s b%d m%d - saccade-locked average: broadband (grey) + theta-filtered (black). Count cycles at t=0.', ...
+        subID, block, movieNum),'Interpreter','none');
+    exportFig(fh3, fullfile(outDir, sprintf('%s_b%d_m%d_saccade_waveform.png', subID, block, movieNum)));
+end
 
 save(fullfile(outDir, sprintf('%s_b%d_m%d_ica_compare.mat', subID, block, movieNum)), ...
     'R','chanList','tt','icaInfo','thetaBand');
