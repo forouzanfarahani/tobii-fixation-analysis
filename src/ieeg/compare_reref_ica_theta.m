@@ -60,6 +60,8 @@ maxAutoRemove   = 3;               % cap on how many components auto-removal wil
 % signal per channel, so you can see whether theta-band activity at t=0 is a single
 % deflection (artifact) or several sustained cycles (real oscillation).
 showWaveform = true;
+plotLocalVsCommon = true;      % panel-I-style bootstrap: is post-saccade theta local or common-mode?
+localWin        = [0.05 0.45]; % post-saccade window (s) for the local-vs-common power comparison
 
 %% Paths --------------------------------------------------------------------
 if ismac
@@ -118,12 +120,20 @@ end
     icaMethod, icaNumComponent, sacCompThresh, componentsToRemove, maxAutoRemove, ...
     thetaBand, baselineWin, epochWin, outDir, subID, block, movieNum);
 
+%% ---- Method 4: bipolar (adjacent-difference) ----------------------------
+% Diagnostic for local vs common-mode: bipolar cancels signal shared across
+% adjacent contacts (common-mode) and keeps signal with a spatial gradient
+% (local). Labels become pairs, e.g. "A5-A6". NOT the analysis reference --
+% it under-estimates partially-shared local theta -- but it is the clean test
+% for whether the saccade-locked theta is local or common-mode.
+[datBIP, labBIP] = ieeg_reref(D.data, D.labels, 'bipolar');
+
 %% ---- Theta three ways, on the shanks to show ----------------------------
 freqs = logspace(log10(freqRange(1)), log10(freqRange(2)), nFreq);
 tt = win/fs; baseMask = tt>=baselineWin(1) & tt<=baselineWin(2);
 thetaMask = freqs>=thetaBand(1) & freqs<=thetaBand(2);
 
-methods = {'CMR', datCMR, labCMR; 'WMREF', datWM, labWM; 'ICA', datICA, labICA};
+methods = {'CMR', datCMR, labCMR; 'WMREF', datWM, labWM; 'ICA', datICA, labICA; 'BIP', datBIP, labBIP};
 chanList = expandShanks(labCMR, shanks);           % same channel names across methods
 fprintf('showing %d channels: %s\n', numel(chanList), strjoin(chanList, ', '));
 
@@ -131,7 +141,12 @@ R = struct();
 for m = 1:size(methods,1)
     name = methods{m,1}; dat = methods{m,2}; lab = methods{m,3};
     for kc = 1:numel(chanList)
-        ci = find(strcmp(lab, chanList{kc}), 1);
+        if strcmp(name,'BIP')
+            % bipolar labels are pairs "A5-A6"; match the pair STARTING at this contact
+            ci = find(startsWith(lab, [chanList{kc} '-']), 1);
+        else
+            ci = find(strcmp(lab, chanList{kc}), 1);
+        end
         if isempty(ci), R.(name).pow{kc}=nan(1,numel(win)); R.(name).itpc{kc}=nan(1,numel(win)); continue; end
         [tp, ti] = thetaTimecourse(dat(ci,:), fs, sacSamp, win, freqs, nCycles, baseMask, thetaMask);
         R.(name).pow{kc} = tp; R.(name).itpc{kc} = ti;
@@ -139,7 +154,7 @@ for m = 1:size(methods,1)
 end
 
 %% ---- Plot comparison: ONE FIGURE PER SHANK ------------------------------
-cols = struct('CMR',[0.2 0.5 0.2], 'WMREF',[0.2 0.4 0.8], 'ICA',[0.85 0.3 0.2]);
+cols = struct('CMR',[0.2 0.5 0.2], 'WMREF',[0.2 0.4 0.8], 'ICA',[0.85 0.3 0.2], 'BIP',[0.5 0.2 0.6]);
 % group the shown channels by shank
 chShank = strings(numel(chanList),1);
 for i=1:numel(chanList)
@@ -206,6 +221,47 @@ for s = 1:numel(shankList)
             subID, block, movieNum, shankList{s}),'Interpreter','none');
         exportFig(fh, fullfile(outDir, sprintf('%s_b%d_m%d_waveform_shank_%s.png', subID, block, movieNum, slug)));
     end
+end
+
+%% ---- Panel-I style: is the post-saccade theta local or common-mode? -----
+% Mirrors the supplementary figure: bootstrap the per-contact difference in
+% post-saccade theta power between BIPOLAR and a monopolar-family reference.
+% If bipolar power is significantly BELOW the reference (difference < 0), the
+% theta was largely shared across adjacent contacts = COMMON-MODE (cancelled
+% by bipolar). If the difference straddles zero (n.s.), the theta survives
+% bipolar = LOCAL. Computed over ALL shown contacts, in the post-saccade
+% window, for CMR and WMREF as the baselines.
+if plotLocalVsCommon
+    postMask = tt >= localWin(1) & tt <= localWin(2);
+    baselines = {'CMR','WMREF'};
+    fh = figure('Color','w','Position',[80 80 520 260*numel(baselines)], ...
+        'Name','local vs common-mode: bipolar minus reference');
+    tl = tiledlayout(numel(baselines),1,'Padding','compact','TileSpacing','compact');
+    for bi = 1:numel(baselines)
+        refName = baselines{bi};
+        d = nan(numel(chanList),1);
+        for kc = 1:numel(chanList)
+            pb = R.BIP.pow{kc}; pr = R.(refName).pow{kc};
+            if all(isnan(pb)) || all(isnan(pr)), continue; end
+            d(kc) = mean(pb(postMask)) - mean(pr(postMask));   % bipolar - reference
+        end
+        d = d(~isnan(d));
+        % bootstrap the mean of the per-contact difference
+        nB = 5000; bm = zeros(nB,1);
+        for b = 1:nB, bm(b) = mean(d(randi(numel(d), numel(d), 1))); end
+        ci = prctile(bm, [2.5 97.5]); pTwo = 2*min(mean(bm<=0), mean(bm>=0));
+        ax = nexttile; histogram(ax, bm, 40, 'FaceColor',[0.5 0.2 0.6],'EdgeColor','none'); hold(ax,'on');
+        xline(ax, 0, 'k--', 'LineWidth',1.2);
+        xline(ax, mean(bm), 'Color',[0.5 0.2 0.6],'LineWidth',1.5);
+        sig = ''; if ci(1)>0 || ci(2)<0, sig = ' *'; end
+        title(ax, sprintf('BIP - %s: mean %.2f, 95%% CI [%.2f %.2f], p=%.3f%s', ...
+            refName, mean(bm), ci(1), ci(2), pTwo, sig), 'Interpreter','none');
+        xlabel(ax,'\Delta theta power (bipolar - reference), z'); ylabel(ax,'bootstraps');
+    end
+    title(tl, sprintf('%s b%d m%d - local vs common-mode (post-saccade %.0f-%.0f ms, N=%d contacts)', ...
+        subID, block, movieNum, localWin(1)*1000, localWin(2)*1000, numel(chanList)),'Interpreter','none');
+    exportFig(fh, fullfile(outDir, sprintf('%s_b%d_m%d_local_vs_common.png', subID, block, movieNum)));
+    fprintf('  local-vs-common-mode: BIP<ref (negative) = common-mode; straddles 0 = local.\n');
 end
 
 save(fullfile(outDir, sprintf('%s_b%d_m%d_ica_compare.mat', subID, block, movieNum)), ...
