@@ -1,0 +1,285 @@
+%% Compare saccade-artifact handling: CMR vs white-matter ref vs ICA
+%
+%  Runs the saccade-locked THETA analysis (power + ITPC) three ways on the same
+%  movie, so you can judge whether a theta effect survives each artifact-removal
+%  method -- and specifically whether white-matter referencing is removing real
+%  theta (your concern). The three cleanings:
+%    1) CMR   : common median reference
+%    2) WMREF : per-shank white-matter reference (your wmRef map)
+%    3) ICA   : FieldTrip ft_componentanalysis on ALL contacts; the saccade
+%               component(s) are auto-flagged, shown for inspection, and removed;
+%               channels are reconstructed without them.
+%
+%  If theta holds up under ICA (which removes the artifact WITHOUT subtracting
+%  one contact from another) but collapses under WMREF, WMREF was over-
+%  subtracting. If it holds under all three, the theta is robust.
+%
+%  A diagnostic figure shows each removed ICA component's saccade-locked average
+%  and spectrum, so you can SEE whether it contains theta before trusting the
+%  removal.
+%
+%  Requires: FieldTrip on path (ft_componentanalysis, ft_rejectcomponent),
+%  BioSig (sload). Helpers: loadMovieWindow, ieeg_common, ieeg_reref, tobiiToEDF.
+% -------------------------------------------------------------------------
+clear; clc; close all;
+rng(1);
+
+%% Settings -----------------------------------------------------------------
+subID       = 'NY703_2';
+block       = 1;
+movieNum    = 1;
+shanks      = {'B','C'};           % shanks to SHOW in the theta comparison
+wmRef       = {'A','A9'; "A'","A'5"; 'B','B8'};   % per-shank WM contacts (for WMREF)
+applyNotch  = true;
+
+% theta / wavelet
+thetaBand   = [4 8];
+freqRange   = [2 30];
+nFreq       = 40;
+nCycles     = 7;
+epochWin    = [-0.5 0.5];
+baselineWin = [-0.4 -0.1];
+isiGate     = 0.3;                 % s; drop saccades preceded by <isiGate (prev)
+
+% ICA
+icaMethod       = 'fastica';       % 'fastica' | 'runica'
+icaNumComponent = [];              % [] = full rank; or e.g. 40 for PCA reduction (faster)
+sacCompThresh   = 5;               % auto-flag components with saccade-lockedness score > this
+componentsToRemove = [];           % [] = use auto-flagged; or set explicit indices after inspecting
+maxAutoRemove   = 3;               % cap on how many components auto-removal will take
+
+%% Paths --------------------------------------------------------------------
+if ismac
+    baseDir = '/Volumes/research/liua05lab/liua05labspace/R01_Naturalistic_learning';
+else
+    baseDir = '\\research-cifs.nyumc.org\Research\liua05lab\liua05labspace\R01_Naturalistic_learning';
+end
+taskDir  = fullfile(baseDir, subID, 'tasks', sprintf('%s_FilmFest_Block%d-ECoG', subID, block));
+timesDir = 'D:\Data\eyetracking_data\natus_triggers';
+fixDir   = 'D:\Data\eyetracking_data\sac_fix';
+outDir   = 'D:\Data\eyetracking_data\ica_compare';
+if ~exist(outDir,'dir'), mkdir(outDir); end
+
+%% Load movie window + EDF --------------------------------------------------
+[startSec, endSec, info] = loadMovieWindow(timesDir, subID, block, movieNum);
+fprintf('%s b%d m%d: [%.1f %.1f] s\n', subID, block, movieNum, startSec, endSec);
+edfPath = fullfile(taskDir, sprintf('%s_FilmFest_Block%d.EDF', subID, block));
+if exist(edfPath,'file')~=2
+    hits = dir(fullfile(taskDir,'**','*.EDF')); assert(~isempty(hits),'no EDF'); 
+    edfPath = fullfile(hits(1).folder, hits(1).name);
+end
+D  = ieeg_common(edfPath, startSec, endSec, 'PadSec', 1, 'ApplyNotch', applyNotch);
+fs = D.fs;
+
+%% Saccades -> sample indices ----------------------------------------------
+fixStem = sprintf('%s_movie_block_%d_movie_%d', subID, block, movieNum);
+Sfx = load(fullfile(fixDir, [fixStem '_fix.mat']));
+[sacTable, tobiiOnsetUs] = getSaccades(Sfx);           % start_tobii_us + anchor
+edfSec = tobiiToEDF(sacTable.start_tobii_us, startSec, tobiiOnsetUs, fs);
+sacSamp = round((edfSec - D.t(1))*fs) + 1;
+% ISI gate (previous)
+isi = [inf; diff(sort(edfSec))];
+sacSamp = sacSamp(isi >= isiGate);
+win  = round(epochWin(1)*fs):round(epochWin(2)*fs);
+edgeOK = sacSamp+win(1)>=1 & sacSamp+win(end)<=size(D.data,2);
+sacSamp = sacSamp(edgeOK);
+fprintf('saccades used: %d\n', numel(sacSamp));
+
+%% ---- Method 1: CMR -------------------------------------------------------
+[datCMR, labCMR] = ieeg_reref(D.data, D.labels, 'median');
+
+%% ---- Method 2: white-matter reference -----------------------------------
+[datWM, labWM] = ieeg_reref(D.data, D.labels, 'wmref', wmRef);
+
+%% ---- Method 3: ICA (all contacts) ---------------------------------------
+[datICA, labICA, icaInfo] = icaClean(D.data, D.labels, fs, sacSamp, win, ...
+    icaMethod, icaNumComponent, sacCompThresh, componentsToRemove, maxAutoRemove, ...
+    thetaBand, baselineWin, epochWin, outDir, subID, block, movieNum);
+
+%% ---- Theta three ways, on the shanks to show ----------------------------
+freqs = logspace(log10(freqRange(1)), log10(freqRange(2)), nFreq);
+tt = win/fs; baseMask = tt>=baselineWin(1) & tt<=baselineWin(2);
+thetaMask = freqs>=thetaBand(1) & freqs<=thetaBand(2);
+
+methods = {'CMR', datCMR, labCMR; 'WMREF', datWM, labWM; 'ICA', datICA, labICA};
+chanList = expandShanks(labCMR, shanks);           % same channel names across methods
+fprintf('showing %d channels: %s\n', numel(chanList), strjoin(chanList, ', '));
+
+R = struct();
+for m = 1:size(methods,1)
+    name = methods{m,1}; dat = methods{m,2}; lab = methods{m,3};
+    for kc = 1:numel(chanList)
+        ci = find(strcmp(lab, chanList{kc}), 1);
+        if isempty(ci), R.(name).pow{kc}=nan(1,numel(win)); R.(name).itpc{kc}=nan(1,numel(win)); continue; end
+        [tp, ti] = thetaTimecourse(dat(ci,:), fs, sacSamp, win, freqs, nCycles, baseMask, thetaMask);
+        R.(name).pow{kc} = tp; R.(name).itpc{kc} = ti;
+    end
+end
+
+%% ---- Plot comparison per channel ----------------------------------------
+cols = struct('CMR',[0.2 0.5 0.2], 'WMREF',[0.2 0.4 0.8], 'ICA',[0.85 0.3 0.2]);
+nc = 2; nr = ceil(numel(chanList)/nc);
+% ITPC figure
+fh1 = figure('Color','w','Position',[50 50 640*nc 240*nr],'Name','theta ITPC: CMR vs WM vs ICA');
+tl1 = tiledlayout(nr,nc,'Padding','compact','TileSpacing','compact');
+for kc = 1:numel(chanList)
+    ax = nexttile; hold(ax,'on');
+    for m = 1:size(methods,1), name=methods{m,1};
+        plot(ax, tt, R.(name).itpc{kc}, 'Color', cols.(name), 'LineWidth',1.4); end
+    xline(ax,0,':'); title(ax, chanList{kc},'Interpreter','none');
+    if kc==1, legend(ax, methods(:,1),'Location','best','Box','off'); end
+end
+xlabel(tl1,'time from saccade onset (s)'); ylabel(tl1,'theta ITPC');
+title(tl1, sprintf('%s b%d m%d - theta ITPC by artifact method', subID, block, movieNum),'Interpreter','none');
+exportFig(fh1, fullfile(outDir, sprintf('%s_b%d_m%d_theta_itpc_compare.png', subID, block, movieNum)));
+% power figure
+fh2 = figure('Color','w','Position',[50 50 640*nc 240*nr],'Name','theta power: CMR vs WM vs ICA');
+tl2 = tiledlayout(nr,nc,'Padding','compact','TileSpacing','compact');
+for kc = 1:numel(chanList)
+    ax = nexttile; hold(ax,'on');
+    for m = 1:size(methods,1), name=methods{m,1};
+        plot(ax, tt, R.(name).pow{kc}, 'Color', cols.(name), 'LineWidth',1.4); end
+    xline(ax,0,':'); yline(ax,0,':'); title(ax, chanList{kc},'Interpreter','none');
+    if kc==1, legend(ax, methods(:,1),'Location','best','Box','off'); end
+end
+xlabel(tl2,'time from saccade onset (s)'); ylabel(tl2,'theta power (z vs baseline)');
+title(tl2, sprintf('%s b%d m%d - theta power by artifact method', subID, block, movieNum),'Interpreter','none');
+exportFig(fh2, fullfile(outDir, sprintf('%s_b%d_m%d_theta_power_compare.png', subID, block, movieNum)));
+
+save(fullfile(outDir, sprintf('%s_b%d_m%d_ica_compare.mat', subID, block, movieNum)), ...
+    'R','chanList','tt','icaInfo','thetaBand');
+fprintf('Done. Comparison figures + ICA diagnostic in %s\n', outDir);
+
+%% ======================= local functions ================================
+function [datC, labC, icaInfo] = icaClean(data, labels, fs, sacSamp, win, method, ...
+        numComp, thresh, forced, maxAuto, thetaBand, baselineWin, epochWin, outDir, subID, block, movieNum)
+% Run ICA on all iEEG contacts, flag saccade component(s), remove, reconstruct.
+assert(exist('ft_componentanalysis','file')==2, 'FieldTrip not on path (ft_componentanalysis).');
+
+% build FieldTrip raw struct (one continuous trial)
+raw = struct();
+raw.trial  = {data};
+raw.time   = {(0:size(data,2)-1)/fs};
+raw.label  = labels(:);
+raw.fsample= fs;
+
+cfg = struct(); cfg.method = method; if ~isempty(numComp), cfg.numcomponent = numComp; end
+cfg.demean = 'yes';
+comp = ft_componentanalysis(cfg, raw);
+C = comp.trial{1};                        % nComp x time
+
+% saccade-lockedness score per component + theta content
+tw = win/fs; baseM = tw < -0.05; peakM = tw>=-0.02 & tw<=0.05;
+nC = size(C,1); score = zeros(nC,1); thetaFrac = zeros(nC,1);
+for c = 1:nC
+    ep = arrayfun(@(s) C(c, s+win), sacSamp, 'uni', 0); ep = cat(1, ep{:});
+    sla = mean(ep,1); sla = sla - mean(sla(baseM));
+    score(c) = max(abs(sla(peakM))) / max(std(sla(baseM)), eps);
+    thetaFrac(c) = bandFraction(C(c,:), fs, thetaBand, [2 40]);
+end
+
+% choose components to remove
+if ~isempty(forced)
+    bad = forced(:)';
+else
+    [~, ord] = sort(score, 'descend');
+    bad = ord(score(ord) > thresh)'; 
+    if numel(bad) > maxAuto, bad = bad(1:maxAuto); end
+end
+fprintf('  ICA: %d components; flagged saccade component(s): %s\n', nC, mat2str(bad));
+for b = bad
+    fprintf('     comp %d: saccade-score=%.1f, theta-fraction=%.3f%s\n', b, score(b), thetaFrac(b), ...
+        ternary(thetaFrac(b)>0.25, '  <-- WARNING: contains substantial theta', ''));
+end
+
+% diagnostic figure: each flagged component's saccade-locked average + spectrum
+diagComps = unique([bad, reshape(topN(score,4),1,[])], 'stable');
+fh = figure('Color','w','Position',[60 60 900 240*numel(diagComps)], 'Name','ICA saccade-component diagnostic');
+tl = tiledlayout(numel(diagComps), 2, 'Padding','compact','TileSpacing','compact');
+for k = 1:numel(diagComps)
+    c = diagComps(k);
+    ep = arrayfun(@(s) C(c, s+win), sacSamp, 'uni', 0); ep = cat(1, ep{:});
+    sla = mean(ep,1); sla = sla - mean(sla(baseM));
+    ax = nexttile; plot(ax, tw, sla, 'k','LineWidth',1.3); xline(ax,0,':');
+    title(ax, sprintf('comp %d - saccade-locked avg (score %.1f)%s', c, score(c), ...
+        ternary(ismember(c,bad),' [REMOVED]','')),'Interpreter','none');
+    xlabel(ax,'s from saccade'); 
+    ax2 = nexttile; [P,F] = pwelch(C(c,:), 2048, [], [], fs);
+    plot(ax2, F, 10*log10(P),'k'); xlim(ax2,[0 40]); hold(ax2,'on');
+    yl=ylim(ax2); patch(ax2,[thetaBand(1) thetaBand(2) thetaBand(2) thetaBand(1)], ...
+        [yl(1) yl(1) yl(2) yl(2)], [1 .8 .2], 'FaceAlpha',0.25,'EdgeColor','none');
+    title(ax2, sprintf('comp %d spectrum (theta frac %.3f)', c, thetaFrac(c))); xlabel(ax2,'Hz');
+end
+title(tl, 'ICA components: saccade-locked average (left) + spectrum (right); theta band shaded');
+try, exportgraphics(fh, fullfile(outDir, sprintf('%s_b%d_m%d_ica_components.png',subID,block,movieNum)),'Resolution',150);
+catch, print(fh, fullfile(outDir, sprintf('%s_b%d_m%d_ica_components.png',subID,block,movieNum)),'-dpng'); end
+
+% remove and reconstruct
+cfgr = struct(); cfgr.component = bad; cfgr.demean = 'no';
+clean = ft_rejectcomponent(cfgr, comp, raw);
+datC = clean.trial{1}; labC = labels;
+icaInfo = struct('removed',bad,'score',score,'thetaFrac',thetaFrac,'method',method);
+end
+
+function frac = bandFraction(x, fs, band, ref)
+[P,F] = pwelch(x, 2048, [], [], fs);
+frac = sum(P(F>=band(1)&F<=band(2))) / max(sum(P(F>=ref(1)&F<=ref(2))), eps);
+end
+
+function idx = topN(v, n), [~,o]=sort(v,'descend'); idx=o(1:min(n,numel(o))); end
+
+function [tp, ti] = thetaTimecourse(sig, fs, sacSamp, win, freqs, nCyc, baseMask, thetaMask)
+% theta-band-averaged power (z vs baseline) and ITPC timecourse, locked to saccade
+nT = numel(win); nTr = numel(sacSamp);
+POW = zeros(sum(thetaMask), nT); ITP = zeros(sum(thetaMask), nT);
+tf = find(thetaMask); 
+for kk = 1:numel(tf)
+    f = freqs(tf(kk));
+    an = morletConv(sig, fs, f, nCyc);
+    ep = zeros(nTr, nT);
+    for j=1:nTr, ep(j,:) = an(sacSamp(j)+win); end
+    pw = abs(ep).^2;
+    b = mean(pw(:,baseMask),2); s = std(pw(:,baseMask),0,2); s(s==0)=1;
+    POW(kk,:) = mean((pw - b)./s, 1);
+    ITP(kk,:) = abs(mean(exp(1i*angle(ep)),1));
+end
+tp = mean(POW,1); ti = mean(ITP,1);
+end
+
+function an = morletConv(sig, fs, f, nCyc)
+sigma = nCyc/(2*pi*f); tw = -3*sigma:1/fs:3*sigma;
+w = exp(2i*pi*f*tw).*exp(-tw.^2/(2*sigma^2)); w = w/sqrt(sum(abs(w).^2));
+L = numel(w); h = floor(L/2);
+full = conv(sig, w, 'full'); an = full(h+1 : h+numel(sig));
+end
+
+function [sacTable, tobiiOnsetUs] = getSaccades(Sfx)
+% pull saccade start times (Tobii us) + movie-onset anchor from a _fix.mat
+if isfield(Sfx,'events')
+    ev = Sfx.events; ty = string(ev.type);
+    sacTable = ev(ty=="saccade", :);
+    if ~ismember('start_tobii_us', sacTable.Properties.VariableNames)
+        error('events has no start_tobii_us'); end
+else
+    error('no events table in _fix.mat');
+end
+if isfield(Sfx,'tobii_ts'), tobiiOnsetUs = Sfx.tobii_ts(1);
+else, tobiiOnsetUs = min(sacTable.start_tobii_us); end
+end
+
+function chans = expandShanks(labels, shanks)
+want=upper(string(shanks(:)')); sh=strings(numel(labels),1); num=nan(numel(labels),1);
+for i=1:numel(labels)
+    tok=regexp(labels{i},'^([A-Za-z]+''?)(\d+)','tokens','once');
+    if ~isempty(tok), sh(i)=tok{1}; num(i)=str2double(tok{2}); end
+end
+base=erase(sh,"'"); keep=ismember(upper(base),want)&sh~=""; idx=find(keep);
+T=table(sh(idx),num(idx),labels(idx),'VariableNames',{'sh','n','lab'}); T=sortrows(T,{'sh','n'});
+chans=reshape(cellstr(T.lab),1,[]);
+end
+
+function out=ternary(c,a,b), if c, out=a; else, out=b; end, end
+
+function exportFig(fh,png)
+try, exportgraphics(fh,png,'Resolution',150); catch, print(fh,png,'-dpng'); end
+end

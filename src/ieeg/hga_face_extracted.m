@@ -23,16 +23,16 @@
 clear; clc; close all;
 
 %% Settings -----------------------------------------------------------------
-subjects    = {'NY945'};
+subjects    = {'NY941'};
 % Restrict to specific blocks/movies, or leave empty [] for ALL (pooled).
 % e.g. blocksToRun = 1; moviesToRun = 2;  runs only block 1 movie 2.
 % e.g. blocksToRun = [1 2]; moviesToRun = [];  runs all movies in blocks 1 & 2.
-blocksToRun = [];                 % [] = all blocks
-moviesToRun = [];                 % [] = all movies
+blocksToRun = 2;                 % [] = all blocks
+moviesToRun = 2;                 % [] = all movies
 shanks      = {'A','B','C','D','E','F'};   % base letters; primes auto-included
 epochWindow = [-0.4 0.6];         % s around fixation onset
 baselineWin = [-0.2 -0.05];       % s, pre-fixation baseline
-ambiguousMode = 'exclude';        % how to treat borderline (ambiguous) fixations:
+ambiguousMode = 'face';        % how to treat borderline (ambiguous) fixations:
                                   %   'exclude' = drop them (cleanest, default)
                                   %   'face'    = count ambiguous as ON-face
                                   %   'nonface' = count ambiguous as non-face
