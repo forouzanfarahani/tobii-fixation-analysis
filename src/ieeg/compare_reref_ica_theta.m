@@ -173,7 +173,7 @@ if showWaveform
     % use one method's data (CMR) for the waveform view; broadband + theta-filtered
     % SOS form (zp2sos) is numerically stable for a narrow low-freq band at high fs;
     % the [b,a] form blows up (poles near the unit circle) and self-resonates.
-    [zt, pt, kt] = butter(4, thetaBand/(fs/2), 'bandpass'); sosT = zp2sos(zt, pt, kt);
+    [zt, pt, kt] = butter(4, thetaBand/(fs/2), 'bandpass'); [sosT, gT] = zp2sos(zt, pt, kt);
     nc = 2; nr = ceil(numel(chanList)/nc);
     fh3 = figure('Color','w','Position',[50 50 640*nc 240*nr], ...
         'Name','saccade-locked waveform: broadband + theta-filtered');
@@ -183,7 +183,7 @@ if showWaveform
         ax = nexttile; 
         if isempty(ci), title(ax,[chanList{kc} ' (missing)']); continue; end
         sig = datCMR(ci,:);
-        thetaFilt = filtfilt(sosT, sig);   % continuous, then epoch (edge-safe); SOS = stable
+        thetaFilt = filtfilt(sosT, gT, sig);   % SOS + gain form (MATLAB-correct, stable)
         bb = zeros(numel(sacSamp), numel(win));
         th = zeros(numel(sacSamp), numel(win));
         for j=1:numel(sacSamp)
