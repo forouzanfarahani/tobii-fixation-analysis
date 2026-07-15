@@ -138,70 +138,74 @@ for m = 1:size(methods,1)
     end
 end
 
-%% ---- Plot comparison per channel ----------------------------------------
+%% ---- Plot comparison: ONE FIGURE PER SHANK ------------------------------
 cols = struct('CMR',[0.2 0.5 0.2], 'WMREF',[0.2 0.4 0.8], 'ICA',[0.85 0.3 0.2]);
-nc = 2; nr = ceil(numel(chanList)/nc);
-% ITPC figure
-fh1 = figure('Color','w','Position',[50 50 640*nc 240*nr],'Name','theta ITPC: CMR vs WM vs ICA');
-tl1 = tiledlayout(nr,nc,'Padding','compact','TileSpacing','compact');
-for kc = 1:numel(chanList)
-    ax = nexttile; hold(ax,'on');
-    for m = 1:size(methods,1), name=methods{m,1};
-        plot(ax, tt, R.(name).itpc{kc}, 'Color', cols.(name), 'LineWidth',1.4); end
-    xline(ax,0,':'); title(ax, chanList{kc},'Interpreter','none');
-    if kc==1, legend(ax, methods(:,1),'Location','best','Box','off'); end
+% group the shown channels by shank
+chShank = strings(numel(chanList),1);
+for i=1:numel(chanList)
+    tok = regexp(chanList{i}, '^([A-Za-z]+''?)\d+', 'tokens','once');
+    if ~isempty(tok), chShank(i)=tok{1}; end
 end
-xlabel(tl1,'time from saccade onset (s)'); ylabel(tl1,'theta ITPC');
-title(tl1, sprintf('%s b%d m%d - theta ITPC by artifact method', subID, block, movieNum),'Interpreter','none');
-exportFig(fh1, fullfile(outDir, sprintf('%s_b%d_m%d_theta_itpc_compare.png', subID, block, movieNum)));
-% power figure
-fh2 = figure('Color','w','Position',[50 50 640*nc 240*nr],'Name','theta power: CMR vs WM vs ICA');
-tl2 = tiledlayout(nr,nc,'Padding','compact','TileSpacing','compact');
-for kc = 1:numel(chanList)
-    ax = nexttile; hold(ax,'on');
-    for m = 1:size(methods,1), name=methods{m,1};
-        plot(ax, tt, R.(name).pow{kc}, 'Color', cols.(name), 'LineWidth',1.4); end
-    xline(ax,0,':'); yline(ax,0,':'); title(ax, chanList{kc},'Interpreter','none');
-    if kc==1, legend(ax, methods(:,1),'Location','best','Box','off'); end
-end
-xlabel(tl2,'time from saccade onset (s)'); ylabel(tl2,'theta power (z vs baseline)');
-title(tl2, sprintf('%s b%d m%d - theta power by artifact method', subID, block, movieNum),'Interpreter','none');
-exportFig(fh2, fullfile(outDir, sprintf('%s_b%d_m%d_theta_power_compare.png', subID, block, movieNum)));
+shankList = unique(chShank(chShank~=""), 'stable');
 
-%% ---- Saccade-locked WAVEFORM (oscillation vs transient, by eye) ----------
-if showWaveform
-    % use one method's data (CMR) for the waveform view; broadband + theta-filtered
-    % SOS form (zp2sos) is numerically stable for a narrow low-freq band at high fs;
-    % the [b,a] form blows up (poles near the unit circle) and self-resonates.
-    [zt, pt, kt] = butter(4, thetaBand/(fs/2), 'bandpass'); [sosT, gT] = zp2sos(zt, pt, kt);
-    nc = 2; nr = ceil(numel(chanList)/nc);
-    fh3 = figure('Color','w','Position',[50 50 640*nc 240*nr], ...
-        'Name','saccade-locked waveform: broadband + theta-filtered');
-    tl3 = tiledlayout(nr,nc,'Padding','compact','TileSpacing','compact');
-    for kc = 1:numel(chanList)
-        ci = find(strcmp(labCMR, chanList{kc}), 1);
-        ax = nexttile; 
-        if isempty(ci), title(ax,[chanList{kc} ' (missing)']); continue; end
-        sig = datCMR(ci,:);
-        thetaFilt = filtfilt(sosT, gT, sig);   % SOS + gain form (MATLAB-correct, stable)
-        bb = zeros(numel(sacSamp), numel(win));
-        th = zeros(numel(sacSamp), numel(win));
-        for j=1:numel(sacSamp)
-            bb(j,:) = sig(sacSamp(j)+win);
-            th(j,:) = thetaFilt(sacSamp(j)+win);
-        end
-        bbAvg = mean(bb,1); thAvg = mean(th,1);
-        yyaxis(ax,'left');  plot(ax, tt, bbAvg, 'Color',[0.6 0.6 0.6],'LineWidth',1); 
-        ylabel(ax,'broadband (\muV)');
-        yyaxis(ax,'right'); plot(ax, tt, thAvg, 'k','LineWidth',1.6); 
-        ylabel(ax,'theta-filt (\muV)');
-        ax.YAxis(1).Color=[0.6 0.6 0.6]; ax.YAxis(2).Color='k';
+% theta-filter (stable SOS) for the waveform view
+[zt, pt, kt] = butter(4, thetaBand/(fs/2), 'bandpass'); [sosT, gT] = zp2sos(zt, pt, kt);
+
+for s = 1:numel(shankList)
+    ck = find(chShank == shankList{s});          % channel indices on this shank
+    slug = regexprep(shankList{s}, '[^A-Za-z0-9]', 'p');   % A' -> Ap for filenames
+    nc = 2; nr = ceil(numel(ck)/nc);
+    figH = max(200*nr, 400);
+
+    % --- ITPC ---
+    fh = figure('Color','w','Position',[40 40 700*nc figH],'Name',sprintf('%s ITPC shank %s',subID,shankList{s}));
+    tl = tiledlayout(nr,nc,'Padding','compact','TileSpacing','compact');
+    for kk = 1:numel(ck)
+        kc = ck(kk); ax = nexttile; hold(ax,'on');
+        for m=1:size(methods,1), name=methods{m,1};
+            plot(ax, tt, R.(name).itpc{kc}, 'Color', cols.(name), 'LineWidth',1.3); end
         xline(ax,0,':'); title(ax, chanList{kc},'Interpreter','none');
+        if kk==1, legend(ax, methods(:,1),'Location','best','Box','off'); end
     end
-    xlabel(tl3,'time from saccade onset (s)');
-    title(tl3, sprintf('%s b%d m%d - saccade-locked average: broadband (grey) + theta-filtered (black). Count cycles at t=0.', ...
-        subID, block, movieNum),'Interpreter','none');
-    exportFig(fh3, fullfile(outDir, sprintf('%s_b%d_m%d_saccade_waveform.png', subID, block, movieNum)));
+    xlabel(tl,'time from saccade onset (s)'); ylabel(tl,'theta ITPC');
+    title(tl, sprintf('%s b%d m%d - theta ITPC, shank %s', subID, block, movieNum, shankList{s}),'Interpreter','none');
+    exportFig(fh, fullfile(outDir, sprintf('%s_b%d_m%d_itpc_shank_%s.png', subID, block, movieNum, slug)));
+
+    % --- power ---
+    fh = figure('Color','w','Position',[40 40 700*nc figH],'Name',sprintf('%s power shank %s',subID,shankList{s}));
+    tl = tiledlayout(nr,nc,'Padding','compact','TileSpacing','compact');
+    for kk = 1:numel(ck)
+        kc = ck(kk); ax = nexttile; hold(ax,'on');
+        for m=1:size(methods,1), name=methods{m,1};
+            plot(ax, tt, R.(name).pow{kc}, 'Color', cols.(name), 'LineWidth',1.3); end
+        xline(ax,0,':'); yline(ax,0,':'); title(ax, chanList{kc},'Interpreter','none');
+        if kk==1, legend(ax, methods(:,1),'Location','best','Box','off'); end
+    end
+    xlabel(tl,'time from saccade onset (s)'); ylabel(tl,'theta power (z vs baseline)');
+    title(tl, sprintf('%s b%d m%d - theta power, shank %s', subID, block, movieNum, shankList{s}),'Interpreter','none');
+    exportFig(fh, fullfile(outDir, sprintf('%s_b%d_m%d_power_shank_%s.png', subID, block, movieNum, slug)));
+
+    % --- waveform (broadband + theta-filtered) ---
+    if showWaveform
+        fh = figure('Color','w','Position',[40 40 700*nc figH],'Name',sprintf('%s waveform shank %s',subID,shankList{s}));
+        tl = tiledlayout(nr,nc,'Padding','compact','TileSpacing','compact');
+        for kk = 1:numel(ck)
+            kc = ck(kk); ci = find(strcmp(labCMR, chanList{kc}), 1);
+            ax = nexttile;
+            if isempty(ci), title(ax,[chanList{kc} ' (missing)']); continue; end
+            sig = datCMR(ci,:); thetaFilt = filtfilt(sosT, gT, sig);
+            bb = zeros(numel(sacSamp), numel(win)); th = zeros(numel(sacSamp), numel(win));
+            for j=1:numel(sacSamp), bb(j,:)=sig(sacSamp(j)+win); th(j,:)=thetaFilt(sacSamp(j)+win); end
+            yyaxis(ax,'left');  plot(ax, tt, mean(bb,1), 'Color',[0.6 0.6 0.6],'LineWidth',1); ylabel(ax,'bb (\muV)');
+            yyaxis(ax,'right'); plot(ax, tt, mean(th,1), 'k','LineWidth',1.6); ylabel(ax,'\theta (\muV)');
+            ax.YAxis(1).Color=[0.6 0.6 0.6]; ax.YAxis(2).Color='k';
+            xline(ax,0,':'); title(ax, chanList{kc},'Interpreter','none');
+        end
+        xlabel(tl,'time from saccade onset (s)');
+        title(tl, sprintf('%s b%d m%d - saccade-locked avg: broadband (grey) + theta-filt (black), shank %s. Count cycles at t=0.', ...
+            subID, block, movieNum, shankList{s}),'Interpreter','none');
+        exportFig(fh, fullfile(outDir, sprintf('%s_b%d_m%d_waveform_shank_%s.png', subID, block, movieNum, slug)));
+    end
 end
 
 save(fullfile(outDir, sprintf('%s_b%d_m%d_ica_compare.mat', subID, block, movieNum)), ...
