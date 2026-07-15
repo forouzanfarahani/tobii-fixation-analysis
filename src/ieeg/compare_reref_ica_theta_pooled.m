@@ -65,6 +65,21 @@ showWaveform      = true;
 plotLocalVsCommon = true;
 localWin          = [0.05 0.45];
 
+% time-frequency (TFR) diagnostic: full-frequency saccade-locked power + ITPC
+% maps for a few target channels, CMR vs bipolar side by side. This is the
+% decisive "real oscillation vs onset transient" check:
+%   - a real rhythm  = horizontal band sitting in the theta rows, extended in time
+%   - a spike artifact = vertical broadband streak at t=0, narrow in time
+% Memory-safe (running sums over trials, like the rest of the pipeline).
+plotTFR      = true;
+tfrChannels  = {'B3','B2'};        % target contacts (hippocampal). Add 'B''2' for left hemi.
+tfrFreqRange = [2 30];             % Hz, display range for the maps
+tfrNumFreq   = 50;                 % frequency rows (log-spaced)
+tfrNumCycles = 5;                  % wavelet cycles FOR THE MAP. Lower than the
+                                   % 7-cycle theta analysis on purpose: 5 cycles
+                                   % sharpens time resolution so you can actually
+                                   % count cycles. Try 3 for an even sharper view.
+
 %% Paths --------------------------------------------------------------------
 if ismac
     baseDir = '/Volumes/research/liua05lab/liua05labspace/R01_Naturalistic_learning';
@@ -110,7 +125,7 @@ for mi = 1:numel(moviesToPool)
     try
         L = loadMovieData(subID, block, mv, taskDir, timesDir, fixDir, ...
             shanks, wmRef, applyNotch, thetaBand, freqs, thetaMask, nCycles, ...
-            epochWin, baselineWin, isiGate);
+            epochWin, baselineWin, isiGate, tfrChannels);
     catch ME
         warning('Movie %d failed (%s) -- skipping.', mv, ME.message);
         continue;
@@ -297,6 +312,96 @@ if plotLocalVsCommon
     fprintf('  local-vs-common-mode (pooled): BIP<ref (negative) = common-mode; straddles 0 = local.\n');
 end
 
+%% ---- Time-frequency diagnostic: power + ITPC, CMR vs bipolar ------------
+% The decisive "real oscillation vs onset transient" check. Accumulates a
+% saccade-locked TFR (running sums over trials, memory-safe) for each target
+% channel under CMR and bipolar, then plots power and ITPC maps side by side.
+if plotTFR && ~isempty(tfrChannels)
+    % log-spaced display frequencies
+    tfrFreqs = logspace(log10(tfrFreqRange(1)), log10(tfrFreqRange(2)), tfrNumFreq);
+    nF = numel(tfrFreqs); nTt = numel(win);
+    baseMaskT = tt>=baselineWin(1) & tt<=baselineWin(2);
+
+    for t = 1:numel(tfrChannels)
+        ch = tfrChannels{t};
+        % running sums per method: power (z accumulation) + unit phasors
+        A = struct();
+        for nm = {'CMR','BIP'}
+            A.(nm{1}).powSum = zeros(nF, nTt);
+            A.(nm{1}).phSum  = complex(zeros(nF, nTt));
+            A.(nm{1}).n      = 0;
+        end
+        for mi = 1:numel(MV)
+            L = MV{mi}; if ~isfield(L,'tfrCMR'), continue; end
+            ss = L.sacSamp;
+            src = {'CMR', L.tfrCMR{t}; 'BIP', L.tfrBIP{t}};
+            for s = 1:size(src,1)
+                nm = src{s,1}; sig = src{s,2};
+                if isempty(sig), continue; end
+                [ps, phs, nn] = tfrEpochs(sig, fs, ss, win, tfrFreqs, tfrNumCycles, baseMaskT);
+                A.(nm).powSum = A.(nm).powSum + ps;
+                A.(nm).phSum  = A.(nm).phSum  + phs;
+                A.(nm).n      = A.(nm).n + nn;
+            end
+        end
+        haveCMR = A.CMR.n>0; haveBIP = A.BIP.n>0;
+        if ~haveCMR && ~haveBIP
+            warning('TFR: channel %s not found under CMR or BIP; skipping.', ch); continue;
+        end
+
+        % collapse to mean power (z) and ITPC
+        POW = struct(); ITPC = struct();
+        for nm = {'CMR','BIP'}
+            if A.(nm{1}).n==0, continue; end
+            POW.(nm{1})  = A.(nm{1}).powSum / A.(nm{1}).n;
+            ITPC.(nm{1}) = abs(A.(nm{1}).phSum) / A.(nm{1}).n;
+        end
+
+        % ITPC chance floor + Rayleigh p<0.05 line for annotation
+        Nt = max([A.CMR.n, A.BIP.n]);
+        itpcFloor = sqrt(pi)/2/sqrt(Nt);
+        itpc05    = sqrt(5.991/(2*Nt));
+
+        % ---- figure: 2 rows (power, ITPC) x 2 cols (CMR, BIP) ----
+        fh = figure('Color','w','Position',[80 80 1250 900]);
+        tl = tiledlayout(fh, 2, 2, 'Padding','compact','TileSpacing','compact');
+        methodsHere = {'CMR','BIP'};
+        % shared color scaling within each row
+        powAll = []; for nm=methodsHere, if isfield(POW,nm{1}), powAll=[powAll; POW.(nm{1})(:)]; end, end %#ok<AGROW>
+        itpAll = []; for nm=methodsHere, if isfield(ITPC,nm{1}), itpAll=[itpAll; ITPC.(nm{1})(:)]; end, end %#ok<AGROW>
+        powCL = [ -max(abs(powAll)) max(abs(powAll)) ]; if any(~isfinite(powCL)), powCL=[-1 1]; end
+        itpCL = [ 0 max(itpAll) ]; if any(~isfinite(itpCL))||itpCL(2)==0, itpCL=[0 0.1]; end
+
+        for c = 1:2
+            nm = methodsHere{c};
+            % POWER (row 1)
+            ax = nexttile(tl, c);
+            if isfield(POW,nm)
+                imagesc(ax, tt, 1:nF, POW.(nm)); axis(ax,'xy'); setclim(ax, powCL);
+                colormap(ax, redblue()); tfrYAxis(ax, tfrFreqs);
+                hold(ax,'on'); xline(ax,0,'k:','LineWidth',1); bandLines(ax, tfrFreqs, thetaBand);
+                cb=colorbar(ax); cb.Label.String='power (z vs baseline)';
+            else, axis(ax,'off'); end
+            title(ax, sprintf('%s  -  %s power', ch, nm),'FontName','Arial','FontWeight','bold','Interpreter','none');
+            % ITPC (row 2)
+            ax = nexttile(tl, 2+c);
+            if isfield(ITPC,nm)
+                imagesc(ax, tt, 1:nF, ITPC.(nm)); axis(ax,'xy'); setclim(ax, itpCL);
+                colormap(ax, hotmap()); tfrYAxis(ax, tfrFreqs);
+                hold(ax,'on'); xline(ax,0,'k:','LineWidth',1); bandLines(ax, tfrFreqs, thetaBand);
+                cb=colorbar(ax); cb.Label.String='ITPC';
+            else, axis(ax,'off'); end
+            title(ax, sprintf('%s  -  %s ITPC', ch, nm),'FontName','Arial','FontWeight','bold','Interpreter','none');
+            xlabel(ax,'time from saccade onset (s)','FontName','Arial');
+        end
+        title(tl, sprintf('%s %s  -  %s  (%d cyc, N=%d)   ITPC floor %.3f, p<.05 %.3f', ...
+            subID, poolTag, ch, tfrNumCycles, Nt, itpcFloor, itpc05), ...
+            'FontName','Arial','FontWeight','bold','Interpreter','none');
+        exportFig(fh, fullfile(outDir, sprintf('%s_%s_tfr_%s.png', subID, poolTag, matlab.lang.makeValidName(ch))));
+        fprintf('  TFR %s: rhythm = horizontal theta band extended in time; spike = vertical broadband streak at t=0.\n', ch);
+    end
+end
+
 save(fullfile(outDir, sprintf('%s_%s_ica_compare.mat', subID, poolTag)), ...
     'R','chanList','tt','thetaBand','moviesToPool','perMovieN','nSacTotal','icaInfo');
 fprintf('Done. Pooled comparison figures in %s\n', outDir);
@@ -304,7 +409,7 @@ fprintf('Done. Pooled comparison figures in %s\n', outDir);
 %% ======================= local functions ================================
 function L = loadMovieData(subID, block, movieNum, taskDir, timesDir, fixDir, ...
         shanks, wmRef, applyNotch, thetaBand, freqs, thetaMask, nCycles, ...
-        epochWin, baselineWin, isiGate)
+        epochWin, baselineWin, isiGate, tfrChannels)
 % PASS 1 for one movie: load EDF, apply CMR/WMREF/BIP, epoch+normalize those
 % within-movie, and STASH the referenced continuous data + saccade samples so a
 % single block-level ICA can be fit later. Returns [] if the movie can't load.
@@ -380,6 +485,22 @@ for kc = 1:numel(chanList)
     bbAcc = zeros(1,numel(win)); thAcc = zeros(1,numel(win));
     for j=1:numel(sacSamp), bbAcc=bbAcc+sig(sacSamp(j)+win); thAcc=thAcc+thf(sacSamp(j)+win); end
     L.bbSum{kc}=bbAcc; L.thSum{kc}=thAcc; L.wvN(kc)=numel(sacSamp);
+end
+
+% For the TFR diagnostic we need the CONTINUOUS wideband signal (not theta sums)
+% for a few target channels, under CMR and bipolar. Stash just those rows here
+% (tiny: a handful of channels x movie length). Empty tfrChannels -> skip.
+L.tfrChannels = tfrChannels;
+if ~isempty(tfrChannels)
+    L.tfrCMR = cell(1,numel(tfrChannels));   % continuous CMR row per target
+    L.tfrBIP = cell(1,numel(tfrChannels));   % continuous bipolar row per target
+    for t = 1:numel(tfrChannels)
+        ch = tfrChannels{t};
+        ic = find(strcmp(labCMR, ch),1);
+        if ~isempty(ic), L.tfrCMR{t} = datCMR(ic,:); end
+        ib = find(startsWith(labBIP, [ch '-']),1);   % bipolar pair anchored at this contact
+        if ~isempty(ib), L.tfrBIP{t} = datBIP(ib,:); end
+    end
 end
 end
 
@@ -539,6 +660,73 @@ w = exp(2i*pi*f*tw).*exp(-tw.^2/(2*sigma^2)); w = w/sqrt(sum(abs(w).^2));
 L = numel(w); h = floor(L/2);
 full = conv(sig, w, 'full'); an = full(h+1 : h+numel(sig));
 end
+
+function [powSum, phSum, nTr] = tfrEpochs(sig, fs, sacSamp, win, tfrFreqs, nCyc, baseMask)
+% Memory-safe TFR for one continuous channel/movie. Returns running SUMS over
+% trials of (a) z-scored power per freq (nFreq x nTime) and (b) unit phasors
+% (nFreq x nTime, complex). Same per-trial per-freq baseline z-scoring as the
+% theta analysis (thetaEpochs), so map units match the timecourse figures.
+nF = numel(tfrFreqs); nT = numel(win); nTr = numel(sacSamp);
+powSum = zeros(nF, nT); phSum = complex(zeros(nF, nT));
+for kf = 1:nF
+    an = morletConv(sig, fs, tfrFreqs(kf), nCyc);
+    ep = zeros(nTr, nT);
+    for j = 1:nTr, ep(j,:) = an(sacSamp(j)+win); end
+    pw = abs(ep).^2;
+    b = mean(pw(:,baseMask),2); s = std(pw(:,baseMask),0,2); s(s==0)=1;
+    zpw = (pw - b)./s;                          % nTr x nT, z vs this trial's baseline
+    powSum(kf,:) = sum(zpw, 1);                 % sum over trials
+    unit = ep ./ max(abs(ep), eps);
+    phSum(kf,:) = sum(unit, 1);                 % sum of unit phasors over trials
+end
+end
+
+function tfrYAxis(ax, tfrFreqs)
+% label a log-spaced frequency axis with a few real Hz ticks
+nF = numel(tfrFreqs);
+targets = [2 4 6 8 10 15 20 30];
+targets = targets(targets>=min(tfrFreqs) & targets<=max(tfrFreqs));
+[~, ix] = arrayfun(@(tf) min(abs(tfrFreqs-tf)), targets);
+set(ax,'YTick',ix,'YTickLabel',compose('%g',round(tfrFreqs(ix))));
+ylabel(ax,'frequency (Hz)','FontName','Arial');
+set(ax,'FontName','Arial');
+end
+
+function bandLines(ax, tfrFreqs, band)
+% dashed horizontal lines bounding the theta band on the log-freq index axis
+for e = band
+    [~, iy] = min(abs(tfrFreqs - e));
+    yline(ax, iy, '--', 'Color',[0.2 0.2 0.2], 'LineWidth', 1.2);
+end
+end
+
+function setclim(ax, lims)
+% color-limits, version-safe: clim (R2022a+) with caxis fallback (older)
+if any(~isfinite(lims)) || lims(1)==lims(2), return; end
+try
+    clim(ax, lims);
+catch
+    caxis(ax, lims); %#ok<CAXIS>
+end
+end
+
+function cm = hotmap()
+% sequential dark-to-bright map for ITPC (0..max), no toolbox dependency
+n = 256; h = linspace(0,1,n)';
+r = min(1, 1.5*h);
+g = max(0, min(1, 1.5*h-0.4));
+b = max(0, min(1, 1.5*h-0.8));
+cm = [r g b];
+end
+
+
+function cm = redblue()
+% simple blue-white-red diverging colormap (no toolbox dependency)
+n = 256; h = linspace(0,1,n)';
+r = min(1, 2*h); b = min(1, 2*(1-h)); g = 1 - abs(2*h-1);
+cm = [r g b];
+end
+
 
 function [sacTable, tobiiOnsetUs] = getSaccades(Sfx)
 if isfield(Sfx,'events')
