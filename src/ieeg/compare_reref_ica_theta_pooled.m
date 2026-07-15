@@ -72,13 +72,28 @@ localWin          = [0.05 0.45];
 %   - a spike artifact = vertical broadband streak at t=0, narrow in time
 % Memory-safe (running sums over trials, like the rest of the pipeline).
 plotTFR      = true;
-tfrChannels  = {'B3','B2','B''2'}; % target contacts (hippocampal): right B3/B2, left B'2
+tfrChannels  = {'B3','B2','B''2','A4'};  % right ant. hippocampus B3/B2, left B'2,
+                                          % plus A4 = right amygdala/hippocampus
+                                          % border. A4 showed strong BIP theta in the
+                                          % shank-A power plot, so include it to see
+                                          % whether the horizontal theta band shows up
+                                          % there too (would be a third contact
+                                          % independently confirming local origin).
 tfrFreqRange = [2 30];             % Hz, display range for the maps
 tfrNumFreq   = 50;                 % frequency rows (log-spaced)
-tfrNumCycles = 5;                  % wavelet cycles FOR THE MAP. Lower than the
-                                   % 7-cycle theta analysis on purpose: 5 cycles
-                                   % sharpens time resolution so you can actually
-                                   % count cycles. Try 3 for an even sharper view.
+tfrNumCycles = 5;                  % wavelet cycles FOR THE MAIN MAP saved to .mat.
+                                   % Lower than the 7-cycle theta analysis on purpose:
+                                   % 5 cycles sharpens time resolution so you can
+                                   % count cycles.
+tfrCyclesList = [3 5 7];           % run the TFR at multiple cycle counts to test
+                                   % wavelet smearing vs a genuine rhythm. Set to
+                                   % [tfrNumCycles] to skip the sweep. Only the run
+                                   % with cyc == tfrNumCycles is stored in the .mat's
+                                   % Tfr struct; the others produce PNGs only.
+                                   % Interpretation: if the horizontal theta band
+                                   % narrows a lot in time as cycles drop, it was
+                                   % wavelet smearing; if a multi-cycle band persists
+                                   % at 3 cycles, it is a real oscillation.
 
 %% Paths --------------------------------------------------------------------
 if ismac
@@ -334,6 +349,7 @@ if plotTFR && ~isempty(tfrChannels)
     Tfr.BIP.pow   = cell(1, numel(tfrChannels));
     Tfr.BIP.itpc  = cell(1, numel(tfrChannels));
 
+    for cyc = tfrCyclesList
     for t = 1:numel(tfrChannels)
         ch = tfrChannels{t};
         % running sums per method: power (z accumulation) + unit phasors
@@ -350,7 +366,7 @@ if plotTFR && ~isempty(tfrChannels)
             for s = 1:size(src,1)
                 nm = src{s,1}; sig = src{s,2};
                 if isempty(sig), continue; end
-                [ps, phs, nn] = tfrEpochs(sig, fs, ss, win, tfrFreqs, tfrNumCycles, baseMaskT);
+                [ps, phs, nn] = tfrEpochs(sig, fs, ss, win, tfrFreqs, cyc, baseMaskT);
                 A.(nm).powSum = A.(nm).powSum + ps;
                 A.(nm).phSum  = A.(nm).phSum  + phs;
                 A.(nm).n      = A.(nm).n + nn;
@@ -370,11 +386,15 @@ if plotTFR && ~isempty(tfrChannels)
         end
 
         % stash into the Tfr accumulator for saving (leave empty if the method
-        % had no data for this channel; make_slide_figures skips empties)
-        if isfield(POW,'CMR'),  Tfr.CMR.pow{t}  = POW.CMR;  end
-        if isfield(ITPC,'CMR'), Tfr.CMR.itpc{t} = ITPC.CMR; end
-        if isfield(POW,'BIP'),  Tfr.BIP.pow{t}  = POW.BIP;  end
-        if isfield(ITPC,'BIP'), Tfr.BIP.itpc{t} = ITPC.BIP; end
+        % had no data for this channel; make_slide_figures skips empties).
+        % Only the canonical-cycles pass is stored, so the .mat carries one
+        % consistent TFR per channel regardless of how many cycles the sweep runs.
+        if cyc == tfrNumCycles
+            if isfield(POW,'CMR'),  Tfr.CMR.pow{t}  = POW.CMR;  end
+            if isfield(ITPC,'CMR'), Tfr.CMR.itpc{t} = ITPC.CMR; end
+            if isfield(POW,'BIP'),  Tfr.BIP.pow{t}  = POW.BIP;  end
+            if isfield(ITPC,'BIP'), Tfr.BIP.itpc{t} = ITPC.BIP; end
+        end
 
         % ITPC chance floor + Rayleigh p<0.05 line for annotation
         Nt = max([A.CMR.n, A.BIP.n]);
@@ -414,10 +434,12 @@ if plotTFR && ~isempty(tfrChannels)
             xlabel(ax,'time from saccade onset (s)','FontName','Arial');
         end
         title(tl, sprintf('%s %s  -  %s  (%d cyc, N=%d)   ITPC floor %.3f, p<.05 %.3f', ...
-            subID, poolTag, ch, tfrNumCycles, Nt, itpcFloor, itpc05), ...
+            subID, poolTag, ch, cyc, Nt, itpcFloor, itpc05), ...
             'FontName','Arial','FontWeight','bold','Interpreter','none');
-        exportFig(fh, fullfile(outDir, sprintf('%s_%s_tfr_%s.png', subID, poolTag, matlab.lang.makeValidName(ch))));
-        fprintf('  TFR %s: rhythm = horizontal theta band extended in time; spike = vertical broadband streak at t=0.\n', ch);
+        exportFig(fh, fullfile(outDir, sprintf('%s_%s_tfr_%s_cyc%d.png', ...
+            subID, poolTag, matlab.lang.makeValidName(ch), cyc)));
+        fprintf('  TFR %s (%d cyc): rhythm = horizontal theta band extended in time; spike = vertical broadband streak at t=0.\n', ch, cyc);
+    end
     end
 end
 
