@@ -25,15 +25,15 @@ clear; clc; close all;
 rng(1);
 
 %% Settings -----------------------------------------------------------------
-subID       = 'NY703_2';
-block       = 1;
+subID       = 'NY961';
+block       = 2;
 movieNum    = 1;
-shanks      = {'B','C'};           % shanks to SHOW in the theta comparison
+shanks      = {'A','B','D','E','F'};         % shanks to SHOW in the theta comparison
 % Per-shank white-matter contacts for the WMREF condition. MUST be filled with
 % this subject's ACTUAL WM contacts, in the exact label format, for every shank
 % in 'shanks' above -- otherwise that shank falls back to unreferenced and the
 % WMREF line is invalid. Primed shanks in double quotes.
-wmRef       = {'B','B8'; "B'","B'8"; 'C','C2'; "C'","C'2"};    % <-- REPLACE with NY703_2's real WM contacts
+wmRef  = {'A','A9'; "A'","A'5"; 'B','B8'; "B'","B'7"; 'D','D6'; 'E','E6'; "E'","E'2"; 'F','F3'};   % <-- REPLACE with real WM contacts
 applyNotch  = true;
 
 % theta / wavelet
