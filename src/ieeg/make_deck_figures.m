@@ -122,10 +122,10 @@ if haveCMRi, imax = max(imax, max(Tfr.CMR.itpc{ci}(:))); end
 if haveBIPi, imax = max(imax, max(Tfr.BIP.itpc{ci}(:))); end
 if imax==0, imax = 0.1; end
 
-powPanel(nexttile(tl,1), t,f, val(Tfr.CMR.pow,ci),  pmax, thetaBand, 'CMR power');
-powPanel(nexttile(tl,2), t,f, val(Tfr.BIP.pow,ci),  pmax, thetaBand, 'BIP power');
-itpcPanel(nexttile(tl,3), t,f, val(Tfr.CMR.itpc,ci), imax, thetaBand, 'CMR ITPC');
-itpcPanel(nexttile(tl,4), t,f, val(Tfr.BIP.itpc,ci), imax, thetaBand, 'BIP ITPC');
+ax1 = nexttile(tl); powPanel(ax1,  t,f, val(Tfr.CMR.pow,ci),  pmax, thetaBand, 'CMR power');
+ax2 = nexttile(tl); powPanel(ax2,  t,f, val(Tfr.BIP.pow,ci),  pmax, thetaBand, 'BIP power');
+ax3 = nexttile(tl); itpcPanel(ax3, t,f, val(Tfr.CMR.itpc,ci), imax, thetaBand, 'CMR ITPC');
+ax4 = nexttile(tl); itpcPanel(ax4, t,f, val(Tfr.BIP.itpc,ci), imax, thetaBand, 'BIP ITPC');
 
 annot = ttlStr;
 if ~isnan(itpcFloor)
