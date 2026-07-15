@@ -701,13 +701,10 @@ end
 end
 
 function setclim(ax, lims)
-% color-limits, version-safe: clim (R2022a+) with caxis fallback (older)
-if any(~isfinite(lims)) || lims(1)==lims(2), return; end
-try
-    clim(ax, lims);
-catch
-    caxis(ax, lims); %#ok<CAXIS>
-end
+% color-limits, version-independent: set the axes property directly, which
+% avoids both caxis (removed in newer MATLAB) and clim signature differences.
+if any(~isfinite(lims)) || lims(1)>=lims(2), return; end
+set(ax, 'CLim', lims);
 end
 
 function cm = hotmap()
