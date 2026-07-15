@@ -651,22 +651,34 @@ comp = ft_componentanalysis(cfg, raw);
 icaLabels = comp.label;   % component labels
 nSacAll = sum(cellfun(@(L) numel(L.sacSamp), MV));
 
+% Component activity on UNFILTERED data. When the fit was done on HP-filtered
+% trials (OPTICAT), comp.trial is the filtered activity -- theta content there
+% reads 0 by construction. But the learned spatial filter (comp.unmixing) is
+% applied to FULL-BAND signals in pass 2, so what we actually want to know is
+% how much theta that filter pulls from raw. Compute it here and score both.
+compActUnfilt = cell(1,numel(MV));
+for mi = 1:numel(MV)
+    compActUnfilt{mi} = comp.unmixing * MV{mi}.rawData;
+end
+
 % score each component: pool saccade-locked averages across all movies
 tw = win/fs; baseM = tw < -0.05; peakM = tw>=-0.02 & tw<=0.05;
-nC = numel(icaLabels); score=zeros(nC,1); thetaFrac=zeros(nC,1);
+nC = numel(icaLabels); score=zeros(nC,1); thetaFrac=zeros(nC,1); thetaFracUnfilt=zeros(nC,1);
 for c = 1:nC
     allEp = [];
     for mi = 1:numel(MV)
-        Cc = comp.trial{mi}(c,:);          % this component's timecourse in movie mi
+        Cc = comp.trial{mi}(c,:);          % this component's timecourse in movie mi (fit-time)
         ss = MV{mi}.sacSamp;
         ep = arrayfun(@(s) Cc(s+win), ss, 'uni',0);
         allEp = [allEp; cat(1, ep{:})]; %#ok<AGROW>
     end
     sla = mean(allEp,1); sla = sla - mean(sla(baseM));
     score(c) = max(abs(sla(peakM))) / max(std(sla(baseM)), eps);
-    % theta fraction from concatenated component (spectrum only; safe to concat here)
-    allC = cell2mat(cellfun(@(t) t(c,:), comp.trial, 'uni',0));
-    thetaFrac(c) = bandFraction(allC, fs, thetaBand, [2 40]);
+    % theta fractions from concatenated component activity (spectrum only)
+    allC       = cell2mat(cellfun(@(t) t(c,:), comp.trial,    'uni',0));
+    allCUnfilt = cell2mat(cellfun(@(t) t(c,:), compActUnfilt, 'uni',0));
+    thetaFrac(c)       = bandFraction(allC,       fs, thetaBand, [2 40]);
+    thetaFracUnfilt(c) = bandFraction(allCUnfilt, fs, thetaBand, [2 40]);
 end
 
 if ~isempty(forced), bad = forced(:)';
@@ -681,38 +693,72 @@ if isempty(bad)
     warning('Block ICA flagged NO saccade comp (top %.1f < %.1f); ICA line = uncleaned copy.', ss2(1), thresh);
 end
 for b=bad
-    fprintf('     comp %d: score=%.1f, theta-frac=%.3f%s\n', b, score(b), thetaFrac(b), ...
-        ternary(thetaFrac(b)>0.25,'  <-- contains substantial theta',''));
+    if hpCutoff > 0
+        fprintf('     comp %d: score=%.1f, theta-frac(fit)=%.3f, theta-frac(full-band)=%.3f%s\n', ...
+            b, score(b), thetaFrac(b), thetaFracUnfilt(b), ...
+            ternary(thetaFracUnfilt(b)>0.25,'  <-- pulls substantial theta from full-band',''));
+    else
+        fprintf('     comp %d: score=%.1f, theta-frac=%.3f%s\n', b, score(b), thetaFrac(b), ...
+            ternary(thetaFrac(b)>0.25,'  <-- contains substantial theta',''));
+    end
 end
 
-% diagnostic figure (pooled saccade-locked averages)
+% diagnostic figure (pooled saccade-locked averages + spectra)
+% Layout is 2 columns for a vanilla fit and 3 columns for OPTICAT. The extra
+% column plots the spectrum of the FULL-BAND component activity, i.e., what
+% comp.unmixing * rawData looks like. That is what pass 2 actually subtracts
+% and is where you can see if the ICAHP-flagged component pulls theta out of
+% unfiltered data (theta_frac(fit) reads 0 by construction under HP).
 diagComps = unique([bad, reshape(topN(score,4),1,[])],'stable');
-fh = figure('Color','w','Position',[60 60 900 240*numel(diagComps)],'Name','block ICA diagnostic');
-tl = tiledlayout(numel(diagComps),2,'Padding','compact','TileSpacing','compact');
+nCol = 2 + (hpCutoff > 0);
+fh = figure('Color','w','Position',[60 60 300*nCol 240*numel(diagComps)],'Name','block ICA diagnostic');
+tl = tiledlayout(numel(diagComps),nCol,'Padding','compact','TileSpacing','compact');
 for k=1:numel(diagComps)
-    c=diagComps(k); allEp=[]; allC=cell2mat(cellfun(@(t) t(c,:), comp.trial,'uni',0));
+    c=diagComps(k); allEp=[];
+    allC       = cell2mat(cellfun(@(t) t(c,:), comp.trial,    'uni',0));
+    allCUnfilt = cell2mat(cellfun(@(t) t(c,:), compActUnfilt, 'uni',0));
     for mi=1:numel(MV)
         Cc = comp.trial{mi}(c,:); ss=MV{mi}.sacSamp;
         ep=arrayfun(@(s) Cc(s+win), ss,'uni',0); allEp=[allEp; cat(1,ep{:})]; %#ok<AGROW>
     end
     sla=mean(allEp,1); sla=sla-mean(sla(baseM));
+    % col 1: saccade-locked average (fit-time activity)
     ax=nexttile; plot(ax,tw,sla,'k','LineWidth',1.3); xline(ax,0,':');
     title(ax,sprintf('comp %d saccade-avg (score %.1f)%s',c,score(c),ternary(ismember(c,bad),' [REMOVED]','')),'Interpreter','none');
     xlabel(ax,'s from saccade');
+    % col 2: spectrum of fit-time component activity
     ax2=nexttile; [P,F]=pwelch(allC,2048,[],[],fs);
     plot(ax2,F,10*log10(P),'k'); xlim(ax2,[0 40]); hold(ax2,'on');
     yl=ylim(ax2); patch(ax2,[thetaBand(1) thetaBand(2) thetaBand(2) thetaBand(1)],[yl(1) yl(1) yl(2) yl(2)],[1 .8 .2],'FaceAlpha',0.25,'EdgeColor','none');
-    title(ax2,sprintf('comp %d spectrum (theta frac %.3f)',c,thetaFrac(c))); xlabel(ax2,'Hz');
+    if hpCutoff > 0
+        title(ax2,sprintf('comp %d fit spectrum (HP %g Hz, theta frac %.3f)', c, hpCutoff, thetaFrac(c)));
+    else
+        title(ax2,sprintf('comp %d spectrum (theta frac %.3f)',c,thetaFrac(c)));
+    end
+    xlabel(ax2,'Hz');
+    % col 3 (OPTICAT only): spectrum of full-band component activity
+    if hpCutoff > 0
+        ax3=nexttile; [Pu,Fu]=pwelch(allCUnfilt,2048,[],[],fs);
+        plot(ax3,Fu,10*log10(Pu),'k'); xlim(ax3,[0 40]); hold(ax3,'on');
+        yl=ylim(ax3); patch(ax3,[thetaBand(1) thetaBand(2) thetaBand(2) thetaBand(1)],[yl(1) yl(1) yl(2) yl(2)],[1 .8 .2],'FaceAlpha',0.25,'EdgeColor','none');
+        title(ax3,sprintf('comp %d full-band spectrum (theta frac %.3f)', c, thetaFracUnfilt(c)));
+        xlabel(ax3,'Hz');
+    end
 end
 if hpCutoff > 0, hpTag = sprintf('_hp%d', round(hpCutoff)); hpTitleTag = sprintf(' (HP %.0f Hz)', hpCutoff);
 else,            hpTag = '';                                hpTitleTag = ''; end
-title(tl, sprintf('%s b%d BLOCK ICA%s: pooled saccade-avg (left) + spectrum (right)', ...
-    subID, block, hpTitleTag));
+if hpCutoff > 0
+    title(tl, sprintf('%s b%d BLOCK ICA%s: saccade-avg | fit spectrum | full-band spectrum (what unmixing pulls from raw)', ...
+        subID, block, hpTitleTag));
+else
+    title(tl, sprintf('%s b%d BLOCK ICA%s: pooled saccade-avg (left) + spectrum (right)', ...
+        subID, block, hpTitleTag));
+end
 exportFig(fh, fullfile(outDir, sprintf('%s_b%d_pooled_ica_components%s.png', ...
     subID, block, hpTag)));
 
 % keep the mixing/unmixing so applyICA can reconstruct each movie
-icaInfo = struct('removed',bad,'score',score,'thetaFrac',thetaFrac,'method',method, ...
+icaInfo = struct('removed',bad,'score',score,'thetaFrac',thetaFrac,'thetaFracUnfilt',thetaFracUnfilt,'method',method, ...
     'nComp',nC,'nSac',nSacAll,'hpCutoff',hpCutoff);
 unmix = struct('unmixing',comp.unmixing,'topo',comp.topo,'label',{comp.label},'topolabel',{comp.topolabel});
 end
