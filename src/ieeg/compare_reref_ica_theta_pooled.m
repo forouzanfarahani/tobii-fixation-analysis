@@ -119,24 +119,32 @@ for mi = 1:numel(moviesToPool)
 
     if isempty(chanList)
         chanList = L.chanList; fs = L.fs; win = L.win; tt = L.tt;
+        nTh = sum(thetaMask);
+        % Memory-safe accumulators: running SUMS over trials (not per-trial stores).
+        % ITPC needs only sum of unit phasors (nTime x nThetaFreq); power/waveform
+        % need only sum over trials (nTime). Memory is constant in trial count.
         for m = 1:numel(methodNames)
             nm = methodNames{m};
-            POOL.(nm).powEp  = cell(1,numel(chanList));
-            POOL.(nm).cplxEp = cell(1,numel(chanList));
+            POOL.(nm).powSum   = repmat({zeros(1,numel(win))}, 1, numel(chanList));
+            POOL.(nm).phasorSum= repmat({zeros(numel(win),nTh)}, 1, numel(chanList));
+            POOL.(nm).n        = zeros(1, numel(chanList));
         end
-        POOL.bbEp = cell(1,numel(chanList));
-        POOL.thEp = cell(1,numel(chanList));
+        POOL.bbSum = repmat({zeros(1,numel(win))}, 1, numel(chanList));
+        POOL.thSum = repmat({zeros(1,numel(win))}, 1, numel(chanList));
+        POOL.wvN   = zeros(1, numel(chanList));
     end
-    % pool the non-ICA methods now (deterministic, per-movie normalization)
+    % pool the non-ICA methods now (add running sums; memory constant in N)
     for kc = 1:numel(chanList)
         for m = 1:numel(methodNames)
             nm = methodNames{m};
             if strcmp(nm,'ICA'), continue; end     % ICA filled in pass 2
-            POOL.(nm).powEp{kc}  = [POOL.(nm).powEp{kc};  L.(nm).powEp{kc}];
-            POOL.(nm).cplxEp{kc} = cat(1, POOL.(nm).cplxEp{kc}, L.(nm).cplxEp{kc});
+            POOL.(nm).powSum{kc}    = POOL.(nm).powSum{kc}    + L.(nm).powSum{kc};
+            POOL.(nm).phasorSum{kc} = POOL.(nm).phasorSum{kc} + L.(nm).phasorSum{kc};
+            POOL.(nm).n(kc)         = POOL.(nm).n(kc)         + L.(nm).n(kc);
         end
-        POOL.bbEp{kc} = [POOL.bbEp{kc}; L.bbEp{kc}];
-        POOL.thEp{kc} = [POOL.thEp{kc}; L.thEp{kc}];
+        POOL.bbSum{kc} = POOL.bbSum{kc} + L.bbSum{kc};
+        POOL.thSum{kc} = POOL.thSum{kc} + L.thSum{kc};
+        POOL.wvN(kc)   = POOL.wvN(kc)   + L.wvN(kc);
     end
     perMovieN(mi) = L.nSac; nSacTotal = nSacTotal + L.nSac;
     fprintf('  movie %d: %d saccades (pool now %d)\n', mv, L.nSac, nSacTotal);
@@ -162,33 +170,33 @@ for mi = 1:numel(MV)
     for kc = 1:numel(chanList)
         ci = find(strcmp(L.labels, chanList{kc}),1);
         if isempty(ci)
-            pep = zeros(0,numel(win)); cep = zeros(0,numel(win),sum(thetaMask));
-        else
-            [pep, cep] = thetaEpochs(datICA(ci,:), fs, L.sacSamp, L.win, freqs, nCycles, baseMask, thetaMask);
+            continue;   % accumulators already zero-initialized
         end
-        POOL.ICA.powEp{kc}  = [POOL.ICA.powEp{kc};  pep];
-        POOL.ICA.cplxEp{kc} = cat(1, POOL.ICA.cplxEp{kc}, cep);
+        [ps, phs, nn] = thetaEpochs(datICA(ci,:), fs, L.sacSamp, L.win, freqs, nCycles, baseMask, thetaMask);
+        POOL.ICA.powSum{kc}    = POOL.ICA.powSum{kc}    + ps;
+        POOL.ICA.phasorSum{kc} = POOL.ICA.phasorSum{kc} + phs;
+        POOL.ICA.n(kc)         = POOL.ICA.n(kc)         + nn;
     end
+    MV{mi}.rawData = [];   % free this movie's continuous data (no longer needed)
+    clear datICA;
 end
 fprintf('PASS 2 done. Block-level ICA applied to all movies.\n');
 
-%% Collapse pooled epochs -> power / ITPC timecourses ----------------------
-% Power epochs were stored already averaged over theta freqs and z-scored per
-% movie, so the pooled timecourse is just the mean over pooled trials.
-% ITPC must be recomputed from pooled phase: |mean over pooled trials of e^{i*phase}|.
+%% Collapse pooled SUMS -> power / ITPC timecourses ------------------------
+% power = powSum / N  (mean z-power over pooled trials, theta-averaged)
+% ITPC  = mean_f |phasorSum(:,f)| / N   (per-freq phase-locking, averaged over
+%         theta freqs) -- identical to computing on all pooled trials at once.
 R = struct();
 for m = 1:numel(methodNames)
     nm = methodNames{m};
     for kc = 1:numel(chanList)
-        pw = POOL.(nm).powEp{kc};       % nPooledTrials x nTime (already normalized)
-        cx = POOL.(nm).cplxEp{kc};      % nPooledTrials x nTime x nThetaFreqs (unit magnitude)
-        if isempty(pw)
+        N = POOL.(nm).n(kc);
+        if N == 0
             R.(nm).pow{kc}=nan(1,numel(win)); R.(nm).itpc{kc}=nan(1,numel(win)); continue;
         end
-        R.(nm).pow{kc}  = mean(pw, 1);
-        % ITPC per theta frequency on pooled trials, then mean over freqs
-        itpcPerF = squeeze(abs(mean(cx, 1)));      % nTime x nThetaFreqs
-        R.(nm).itpc{kc} = mean(itpcPerF, 2)';      % 1 x nTime
+        R.(nm).pow{kc}  = POOL.(nm).powSum{kc} / N;
+        itpcPerF = abs(POOL.(nm).phasorSum{kc}) / N;   % nTime x nThetaFreq
+        R.(nm).itpc{kc} = mean(itpcPerF, 2)';          % 1 x nTime
     end
 end
 
@@ -243,9 +251,9 @@ for s = 1:numel(shankList)
         tl = tiledlayout(nr,nc,'Padding','compact','TileSpacing','compact');
         for kk = 1:numel(ck)
             kc = ck(kk); ax = nexttile;
-            if isempty(POOL.bbEp{kc}), title(ax,[chanList{kc} ' (missing)']); continue; end
-            yyaxis(ax,'left');  plot(ax, tt, mean(POOL.bbEp{kc},1), 'Color',[0.6 0.6 0.6],'LineWidth',1); ylabel(ax,'bb (\muV)');
-            yyaxis(ax,'right'); plot(ax, tt, mean(POOL.thEp{kc},1), 'k','LineWidth',1.6); ylabel(ax,'\theta (\muV)');
+            if POOL.wvN(kc)==0, title(ax,[chanList{kc} ' (missing)']); continue; end
+            yyaxis(ax,'left');  plot(ax, tt, POOL.bbSum{kc}/POOL.wvN(kc), 'Color',[0.6 0.6 0.6],'LineWidth',1); ylabel(ax,'bb (\muV)');
+            yyaxis(ax,'right'); plot(ax, tt, POOL.thSum{kc}/POOL.wvN(kc), 'k','LineWidth',1.6); ylabel(ax,'\theta (\muV)');
             ax.YAxis(1).Color=[0.6 0.6 0.6]; ax.YAxis(2).Color='k';
             xline(ax,0,':'); title(ax, chanList{kc},'Interpreter','none');
         end
@@ -341,46 +349,50 @@ L.rawData = datCMR;         % ICA is fit on the common-referenced signal
 L.labels  = labCMR;
 L.sacSamp = sacSamp;
 
-% epoch the non-ICA methods now
+% epoch the non-ICA methods now -> store SUMS + counts (memory-safe)
 mm = {'CMR',datCMR,labCMR; 'WMREF',datWM,labWM; 'BIP',datBIP,labBIP};
+nTh = sum(thetaMask);
 for m = 1:size(mm,1)
     nm = mm{m,1}; dat = mm{m,2}; lab = mm{m,3};
-    L.(nm).powEp   = cell(1,numel(chanList));
-    L.(nm).cplxEp  = cell(1,numel(chanList));
+    L.(nm).powSum    = cell(1,numel(chanList));
+    L.(nm).phasorSum = cell(1,numel(chanList));
+    L.(nm).n         = zeros(1,numel(chanList));
     for kc = 1:numel(chanList)
         if strcmp(nm,'BIP'), ci = find(startsWith(lab, [chanList{kc} '-']),1);
         else,                ci = find(strcmp(lab, chanList{kc}),1); end
         if isempty(ci)
-            L.(nm).powEp{kc}=zeros(0,numel(win)); L.(nm).cplxEp{kc}=zeros(0,numel(win),sum(thetaMask)); continue;
+            L.(nm).powSum{kc}=zeros(1,numel(win)); L.(nm).phasorSum{kc}=zeros(numel(win),nTh); L.(nm).n(kc)=0; continue;
         end
-        [pep, cep] = thetaEpochs(dat(ci,:), fs, sacSamp, win, freqs, nCycles, baseMask, thetaMask);
-        L.(nm).powEp{kc}  = pep;
-        L.(nm).cplxEp{kc} = cep;
+        [ps, phs, nn] = thetaEpochs(dat(ci,:), fs, sacSamp, win, freqs, nCycles, baseMask, thetaMask);
+        L.(nm).powSum{kc}    = ps;
+        L.(nm).phasorSum{kc} = phs;
+        L.(nm).n(kc)         = nn;
     end
 end
 
-% waveform epochs from CMR: broadband + theta-filtered (per movie)
+% waveform SUMS from CMR: broadband + theta-filtered (per movie)
 [zt,pt,kt] = butter(4, thetaBand/(fs/2), 'bandpass'); [sosT,gT] = zp2sos(zt,pt,kt);
-L.bbEp = cell(1,numel(chanList)); L.thEp = cell(1,numel(chanList));
+L.bbSum = cell(1,numel(chanList)); L.thSum = cell(1,numel(chanList)); L.wvN = zeros(1,numel(chanList));
 for kc = 1:numel(chanList)
     ci = find(strcmp(labCMR, chanList{kc}),1);
-    if isempty(ci), L.bbEp{kc}=zeros(0,numel(win)); L.thEp{kc}=zeros(0,numel(win)); continue; end
+    if isempty(ci), L.bbSum{kc}=zeros(1,numel(win)); L.thSum{kc}=zeros(1,numel(win)); L.wvN(kc)=0; continue; end
     sig = datCMR(ci,:); thf = filtfilt(sosT,gT,sig);
-    bb = zeros(numel(sacSamp),numel(win)); th = zeros(numel(sacSamp),numel(win));
-    for j=1:numel(sacSamp), bb(j,:)=sig(sacSamp(j)+win); th(j,:)=thf(sacSamp(j)+win); end
-    L.bbEp{kc}=bb; L.thEp{kc}=th;
+    bbAcc = zeros(1,numel(win)); thAcc = zeros(1,numel(win));
+    for j=1:numel(sacSamp), bbAcc=bbAcc+sig(sacSamp(j)+win); thAcc=thAcc+thf(sacSamp(j)+win); end
+    L.bbSum{kc}=bbAcc; L.thSum{kc}=thAcc; L.wvN(kc)=numel(sacSamp);
 end
 end
 
-function [powEp, cplxEp] = thetaEpochs(sig, fs, sacSamp, win, freqs, nCyc, baseMask, thetaMask)
-% Per-trial theta power epochs (z vs this-movie baseline, averaged over theta
-% freqs) and per-trial per-frequency COMPLEX analytic epochs (for ITPC). Pooling
-% concatenates both across movies along the trial dimension; ITPC is then
-% computed per frequency on pooled trials and averaged over theta freqs, exactly
-% matching the single-movie script's ITPC definition.
+function [powSum, phasorSum, nTr] = thetaEpochs(sig, fs, sacSamp, win, freqs, nCyc, baseMask, thetaMask)
+% Memory-safe: returns the SUM over trials of z-scored theta power (1 x nTime,
+% averaged over theta freqs) and the SUM over trials of unit phasors per freq
+% (nTime x nThetaFreq), plus the trial count. These sums pool additively across
+% movies; the caller forms means (power = powSum/N) and ITPC (=|phasorSum|/N per
+% freq, then mean over freqs). Never stores per-trial data, so memory is constant
+% in trial count.
 nT = numel(win); nTr = numel(sacSamp); tf = find(thetaMask); nTf = numel(tf);
-powAccum = zeros(nTr, nT);            % sum of z-scored power across theta freqs
-cplxEp   = zeros(nTr, nT, nTf);       % per-freq unit-magnitude analytic (phase carrier)
+powSum    = zeros(1, nT);
+phasorSum = zeros(nT, nTf);
 for kk = 1:nTf
     f = freqs(tf(kk));
     an = morletConv(sig, fs, f, nCyc);
@@ -388,10 +400,11 @@ for kk = 1:nTf
     for j=1:nTr, ep(j,:) = an(sacSamp(j)+win); end
     pw = abs(ep).^2;
     b = mean(pw(:,baseMask),2); s = std(pw(:,baseMask),0,2); s(s==0)=1;
-    powAccum = powAccum + (pw - b)./s;
-    cplxEp(:,:,kk) = ep ./ max(abs(ep), eps);   % unit magnitude: keeps phase only
+    zpw = (pw - b)./s;                       % nTr x nT, z-scored this movie
+    powSum = powSum + sum(zpw, 1)/nTf;       % accumulate mean-over-freq contribution
+    unit = ep ./ max(abs(ep), eps);          % nTr x nT, unit magnitude (phase only)
+    phasorSum(:,kk) = sum(unit, 1).';        % sum over trials -> nT x 1
 end
-powEp = powAccum / nTf;               % mean z-power over theta band, per trial
 end
 
 function [unmix, bad, icaInfo] = fitBlockICA(MV, fs, win, method, numComp, ...
