@@ -60,6 +60,16 @@ sacCompThresh   = 5;
 componentsToRemove = [];
 maxAutoRemove   = 3;
 
+% OPTICAT-style high-pass ICA (Dimigen 2018 adapted): fit a SECOND ICA on a
+% high-pass filtered copy of the block-referenced data. Theta contributes
+% nothing to that decomposition, so spike components come out with less theta
+% contamination. The learned spatial patterns are then applied to the FULL-BAND
+% data, so subtracting them removes the spike while preserving theta.
+% Rendered as an "ICAHP" method column alongside CMR/WMREF/ICA/BIP.
+% Set hpForICA = 0 to disable the second fit (skip ICAHP entirely).
+% Note: enabling this doubles ICA runtime (roughly 145 s -> 290 s on this data).
+hpForICA        = 30;              % Hz, high-pass cutoff for the ICA fit only
+
 % diagnostics
 showWaveform      = true;
 plotLocalVsCommon = true;
@@ -119,7 +129,7 @@ freqs = logspace(log10(freqRange(1)), log10(freqRange(2)), nFreq);
 win   = [];   % set from first movie's fs
 tt    = [];   % set from first movie's fs
 thetaMask = freqs>=thetaBand(1) & freqs<=thetaBand(2);
-methodNames = {'CMR','WMREF','ICA','BIP'};
+methodNames = {'CMR','WMREF','ICA','ICAHP','BIP'};
 
 %% Per-movie processing, then pool -----------------------------------------
 % Accumulators, filled after we know channel list + win from the first movie.
@@ -167,7 +177,7 @@ for mi = 1:numel(moviesToPool)
     for kc = 1:numel(chanList)
         for m = 1:numel(methodNames)
             nm = methodNames{m};
-            if strcmp(nm,'ICA'), continue; end     % ICA filled in pass 2
+            if strcmp(nm,'ICA') || strcmp(nm,'ICAHP'), continue; end     % filled in pass 2
             POOL.(nm).powSum{kc}    = POOL.(nm).powSum{kc}    + L.(nm).powSum{kc};
             POOL.(nm).phasorSum{kc} = POOL.(nm).phasorSum{kc} + L.(nm).phasorSum{kc};
             POOL.(nm).n(kc)         = POOL.(nm).n(kc)         + L.(nm).n(kc);
@@ -190,12 +200,30 @@ fprintf('PASS 1 done. Pooled saccades: %d across %d movies\n', nSacTotal, numel(
 % components are flagged ONCE (pooling all movies' saccades for the score) and
 % removed from every movie.
 [icaUnmix, icaBad, icaInfo] = fitBlockICA(MV, fs, win, icaMethod, icaNumComponent, ...
-    sacCompThresh, componentsToRemove, maxAutoRemove, thetaBand, outDir, subID, block);
+    sacCompThresh, componentsToRemove, maxAutoRemove, thetaBand, outDir, subID, block, 0);
+
+% OPTICAT-style second fit on a high-pass filtered copy of the block-referenced
+% data. Spatial patterns (unmix, topo) come from the filtered fit; they are
+% applied to the ORIGINAL full-band data in pass 2. This is the whole point:
+% subtract the SPIKE spatial pattern from full-band signal so theta survives.
+if hpForICA > 0
+    [icaUnmixHP, icaBadHP, icaInfoHP] = fitBlockICA(MV, fs, win, icaMethod, icaNumComponent, ...
+        sacCompThresh, componentsToRemove, maxAutoRemove, thetaBand, outDir, subID, block, hpForICA);
+else
+    icaUnmixHP = []; icaBadHP = []; icaInfoHP = struct();
+end
 
 %% PASS 2: apply block ICA per movie, epoch ICA-cleaned, pool -------------
+% Both decompositions (vanilla full-band ICA and OPTICAT-style high-pass ICA)
+% are applied to the SAME full-band data. Compare the resulting ICA vs ICAHP
+% columns to see whether the HP fit preserves post-saccade theta better while
+% still knocking down the t=0 spike.
 for mi = 1:numel(MV)
     L = MV{mi};
-    datICA = applyICA(L.rawData, icaUnmix, icaBad);   % reconstruct without bad comps
+    datICA   = applyICA(L.rawData, icaUnmix,   icaBad);      % vanilla full-band ICA
+    if hpForICA > 0
+        datICAHP = applyICA(L.rawData, icaUnmixHP, icaBadHP);  % OPTICAT: HP-fit spatial patterns
+    end
     tt = L.win/fs; baseMask = tt>=baselineWin(1) & tt<=baselineWin(2);
     for kc = 1:numel(chanList)
         ci = find(strcmp(L.labels, chanList{kc}),1);
@@ -206,9 +234,15 @@ for mi = 1:numel(MV)
         POOL.ICA.powSum{kc}    = POOL.ICA.powSum{kc}    + ps;
         POOL.ICA.phasorSum{kc} = POOL.ICA.phasorSum{kc} + phs;
         POOL.ICA.n(kc)         = POOL.ICA.n(kc)         + nn;
+        if hpForICA > 0
+            [ps, phs, nn] = thetaEpochs(datICAHP(ci,:), fs, L.sacSamp, L.win, freqs, nCycles, baseMask, thetaMask);
+            POOL.ICAHP.powSum{kc}    = POOL.ICAHP.powSum{kc}    + ps;
+            POOL.ICAHP.phasorSum{kc} = POOL.ICAHP.phasorSum{kc} + phs;
+            POOL.ICAHP.n(kc)         = POOL.ICAHP.n(kc)         + nn;
+        end
     end
     MV{mi}.rawData = [];   % free this movie's continuous data (no longer needed)
-    clear datICA;
+    clear datICA datICAHP;
 end
 fprintf('PASS 2 done. Block-level ICA applied to all movies.\n');
 
@@ -232,7 +266,8 @@ end
 
 %% ---- Plot comparison: ONE FIGURE PER SHANK ------------------------------
 methods = methodNames;   % for legend order
-cols = struct('CMR',[0.2 0.5 0.2], 'WMREF',[0.2 0.4 0.8], 'ICA',[0.85 0.3 0.2], 'BIP',[0.5 0.2 0.6]);
+cols = struct('CMR',[0.2 0.5 0.2], 'WMREF',[0.2 0.4 0.8], 'ICA',[0.85 0.3 0.2], ...
+              'ICAHP',[1.0 0.5 0.1], 'BIP',[0.5 0.2 0.6]);
 chShank = strings(numel(chanList),1);
 for i=1:numel(chanList)
     tok = regexp(chanList{i}, '^([A-Za-z]+''?)\d+', 'tokens','once');
@@ -447,6 +482,7 @@ end
 % conditionally lets make_slide_figures pick it up when available but leaves
 % older-style saves valid. -v7.3 for headroom if more TFR channels are added.
 saveVars = {'R','chanList','tt','thetaBand','moviesToPool','perMovieN','nSacTotal','icaInfo'};
+if exist('icaInfoHP','var') && ~isempty(fieldnames(icaInfoHP)), saveVars{end+1} = 'icaInfoHP'; end
 if exist('Tfr','var'), saveVars{end+1} = 'Tfr'; end
 save(fullfile(outDir, sprintf('%s_%s_ica_compare.mat', subID, poolTag)), ...
     saveVars{:}, '-v7.3');
@@ -575,13 +611,19 @@ end
 end
 
 function [unmix, bad, icaInfo] = fitBlockICA(MV, fs, win, method, numComp, ...
-        thresh, forced, maxAuto, thetaBand, outDir, subID, block)
+        thresh, forced, maxAuto, thetaBand, outDir, subID, block, hpCutoff)
 % Fit ONE ICA across ALL movies in the block. Each movie is a SEPARATE TRIAL in
 % the FieldTrip struct -- ft_componentanalysis uses all movies' samples for the
 % decomposition but never concatenates them end-to-end (no join transients).
 % Saccade components are scored by POOLING every movie's saccade-locked epochs,
 % then flagged once and removed from every movie in pass 2.
+%
+% hpCutoff (Hz): if > 0, each raw trial is high-pass filtered with a 4th-order
+% Butterworth (zero-phase filtfilt) before ft_componentanalysis. The learned
+% unmixing/topo are returned unchanged so the caller can apply them to
+% full-band data (OPTICAT-style). When 0, behaviour matches the vanilla fit.
 assert(exist('ft_componentanalysis','file')==2, 'FieldTrip not on path.');
+if nargin < 13, hpCutoff = 0; end
 labels = MV{1}.labels;
 
 % multi-trial raw: one trial per movie
@@ -591,6 +633,18 @@ for mi = 1:numel(MV)
     raw.trial{mi} = MV{mi}.rawData;
     raw.time{mi}  = (0:size(MV{mi}.rawData,2)-1)/fs;
 end
+
+% OPTICAT: high-pass filter each trial in place for the DECOMPOSITION only.
+% The returned spatial patterns are still applicable to unfiltered data.
+if hpCutoff > 0
+    [zH, pH, kH] = butter(4, hpCutoff/(fs/2), 'high');
+    [sosH, gH]   = zp2sos(zH, pH, kH);
+    for mi = 1:numel(raw.trial)
+        raw.trial{mi} = filtfilt(sosH, gH, double(raw.trial{mi}).').';
+    end
+    fprintf('  BLOCK ICA: high-pass %.1f Hz applied to trials (OPTICAT-style fit)\n', hpCutoff);
+end
+
 cfg = struct(); cfg.method = method; if ~isempty(numComp), cfg.numcomponent = numComp; end
 cfg.demean = 'yes';
 comp = ft_componentanalysis(cfg, raw);
@@ -650,12 +704,16 @@ for k=1:numel(diagComps)
     yl=ylim(ax2); patch(ax2,[thetaBand(1) thetaBand(2) thetaBand(2) thetaBand(1)],[yl(1) yl(1) yl(2) yl(2)],[1 .8 .2],'FaceAlpha',0.25,'EdgeColor','none');
     title(ax2,sprintf('comp %d spectrum (theta frac %.3f)',c,thetaFrac(c))); xlabel(ax2,'Hz');
 end
-title(tl, sprintf('%s b%d BLOCK ICA: pooled saccade-avg (left) + spectrum (right)', subID, block));
-exportFig(fh, fullfile(outDir, sprintf('%s_b%d_pooled_ica_components.png',subID,block)));
+if hpCutoff > 0, hpTag = sprintf('_hp%d', round(hpCutoff)); hpTitleTag = sprintf(' (HP %.0f Hz)', hpCutoff);
+else,            hpTag = '';                                hpTitleTag = ''; end
+title(tl, sprintf('%s b%d BLOCK ICA%s: pooled saccade-avg (left) + spectrum (right)', ...
+    subID, block, hpTitleTag));
+exportFig(fh, fullfile(outDir, sprintf('%s_b%d_pooled_ica_components%s.png', ...
+    subID, block, hpTag)));
 
 % keep the mixing/unmixing so applyICA can reconstruct each movie
 icaInfo = struct('removed',bad,'score',score,'thetaFrac',thetaFrac,'method',method, ...
-    'nComp',nC,'nSac',nSacAll);
+    'nComp',nC,'nSac',nSacAll,'hpCutoff',hpCutoff);
 unmix = struct('unmixing',comp.unmixing,'topo',comp.topo,'label',{comp.label},'topolabel',{comp.topolabel});
 end
 
