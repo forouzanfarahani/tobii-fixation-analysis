@@ -137,18 +137,20 @@ end
 
 function powPanel(ax, t, f, M, pmax, tb, ttl)
 if isempty(M), title(ax,[ttl ' (missing)']); axis(ax,'off'); return; end
-imagesc(ax, t, f, M); set(ax,'YDir','normal'); axis(ax,'xy');
-colormap(ax, redblue()); setclim(ax, [-pmax pmax]); colorbar(ax);
-hold(ax,'on'); xline(ax,0,'k:'); yline(ax,tb(1),'--','Color',[.4 .4 .4]); yline(ax,tb(2),'--','Color',[.4 .4 .4]);
-ylabel(ax,'frequency (Hz)'); xlabel(ax,'time (s)'); title(ax,ttl); ax.FontSize=11;
+axes(ax); %#ok<LAXES>  make ax current so no-handle graphics calls target it
+imagesc(t, f, M); set(ax,'YDir','normal');
+colormap(ax, redblue()); setclim([-pmax pmax]); colorbar;
+hold(ax,'on'); xline(0,'k:'); yline(tb(1),'--','Color',[.4 .4 .4]); yline(tb(2),'--','Color',[.4 .4 .4]);
+ylabel('frequency (Hz)'); xlabel('time (s)'); title(ttl); ax.FontSize=11;
 end
 
 function itpcPanel(ax, t, f, M, imax, tb, ttl)
 if isempty(M), title(ax,[ttl ' (missing)']); axis(ax,'off'); return; end
-imagesc(ax, t, f, M); set(ax,'YDir','normal'); axis(ax,'xy');
-colormap(ax, hot); setclim(ax, [0 imax]); colorbar(ax);
-hold(ax,'on'); xline(ax,0,'k:'); yline(ax,tb(1),'--','Color',[.6 .6 .6]); yline(ax,tb(2),'--','Color',[.6 .6 .6]);
-ylabel(ax,'frequency (Hz)'); xlabel(ax,'time (s)'); title(ax,ttl); ax.FontSize=11;
+axes(ax); %#ok<LAXES>
+imagesc(t, f, M); set(ax,'YDir','normal');
+colormap(ax, hot); setclim([0 imax]); colorbar;
+hold(ax,'on'); xline(0,'k:'); yline(tb(1),'--','Color',[.6 .6 .6]); yline(tb(2),'--','Color',[.6 .6 .6]);
+ylabel('frequency (Hz)'); xlabel('time (s)'); title(ttl); ax.FontSize=11;
 end
 
 % ========================================================================
@@ -215,11 +217,13 @@ g = 1 - abs(h);
 cm = [r g b];
 end
 
-function setclim(ax, lims)
-% Version-safe color-axis limits: clim (R2022a+) with caxis fallback (older).
-if exist('clim','file') || exist('clim','builtin')
-    clim(ax, lims);
-else
-    caxis(ax, lims); %#ok<CAXIS>
+function setclim(lims)
+% Version-safe color-axis limits on the CURRENT axes: clim (R2022a+) with
+% caxis fallback (older). No-handle form avoids builds that reject the
+% two-argument handle form of clim on tiledlayout axes.
+try
+    clim(lims);
+catch
+    caxis(lims); %#ok<CAXIS>
 end
 end
