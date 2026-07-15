@@ -29,7 +29,11 @@ subID       = 'NY703_2';
 block       = 1;
 movieNum    = 1;
 shanks      = {'B','C'};           % shanks to SHOW in the theta comparison
-wmRef       = {'A','A9'; "A'","A'5"; 'B','B8'};   % per-shank WM contacts (for WMREF)
+% Per-shank white-matter contacts for the WMREF condition. MUST be filled with
+% this subject's ACTUAL WM contacts, in the exact label format, for every shank
+% in 'shanks' above -- otherwise that shank falls back to unreferenced and the
+% WMREF line is invalid. Primed shanks in double quotes.
+wmRef       = {'B','B8'; "B'","B'8"; 'C','C2'; "C'","C'2"};    % <-- REPLACE with NY703_2's real WM contacts
 applyNotch  = true;
 
 % theta / wavelet
@@ -43,7 +47,10 @@ isiGate     = 0.3;                 % s; drop saccades preceded by <isiGate (prev
 
 % ICA
 icaMethod       = 'fastica';       % 'fastica' | 'runica'
-icaNumComponent = [];              % [] = full rank; or e.g. 40 for PCA reduction (faster)
+icaNumComponent = 40;              % PCA-reduce to this many comps before ICA.
+                                   % Strongly recommended: full-rank (251) ICA is slow
+                                   % (~400 s) and near-singular after CMR (RCOND warnings).
+                                   % 30-50 captures the high-variance saccade artifact.
 sacCompThresh   = 5;               % auto-flag components with saccade-lockedness score > this
 componentsToRemove = [];           % [] = use auto-flagged; or set explicit indices after inspecting
 maxAutoRemove   = 3;               % cap on how many components auto-removal will take
@@ -96,6 +103,15 @@ fprintf('saccades used: %d\n', numel(sacSamp));
 
 %% ---- Method 2: white-matter reference -----------------------------------
 [datWM, labWM] = ieeg_reref(D.data, D.labels, 'wmref', wmRef);
+% guard: warn if any shank we intend to SHOW (incl. primes) has no WM contact
+wmShanksHave = upper(erase(string(wmRef(:,1)), "'"));   % base letters present in map
+shownChans = expandShanks(D.labels, shanks);
+shownShanks = unique(regexprep(shownChans, '\d+$', ''));  % e.g. B, B', C', ...
+for kk = 1:numel(shownShanks)
+    if ~any(strcmp(string(wmRef(:,1)), shownShanks{kk}))
+        warning('Shown shank %s has no WM contact in wmRef -- its WMREF line will be unreferenced/invalid.', shownShanks{kk});
+    end
+end
 
 %% ---- Method 3: ICA (all contacts) ---------------------------------------
 [datICA, labICA, icaInfo] = icaClean(D.data, D.labels, fs, sacSamp, win, ...
@@ -229,6 +245,15 @@ else
     if numel(bad) > maxAuto, bad = bad(1:maxAuto); end
 end
 fprintf('  ICA: %d components; flagged saccade component(s): %s\n', nC, mat2str(bad));
+if isempty(bad)
+    [ss, so] = sort(score, 'descend');
+    warning(['ICA flagged NO saccade component (top score %.1f < threshold %.1f). ' ...
+        'The ICA-cleaned condition will be IDENTICAL to its input (no cleaning). ' ...
+        'This usually means no isolable saccade artifact exists in this data. ' ...
+        'Top components: %s (scores %s).'], ss(1), thresh, ...
+        mat2str(so(1:min(4,nC))'), mat2str(round(ss(1:min(4,nC))',1)));
+    fprintf('  >> ICA did nothing; treat the ICA line as a copy of the input, not a cleaned result.\n');
+end
 for b = bad
     fprintf('     comp %d: saccade-score=%.1f, theta-fraction=%.3f%s\n', b, score(b), thetaFrac(b), ...
         ternary(thetaFrac(b)>0.25, '  <-- WARNING: contains substantial theta', ''));
