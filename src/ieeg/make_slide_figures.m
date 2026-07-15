@@ -9,14 +9,33 @@
 %  INPUT : a *_ica_compare.mat saved by either pipeline. It contains:
 %          R (per-channel .pow/.itpc for CMR/WMREF/ICA/BIP), chanList, tt,
 %          thetaBand, icaInfo, and (pooled only) nSacTotal.
+%          If the .mat also has a Tfr struct (added by the pooled pipeline's
+%          TFR save block, see snippet at the bottom of this comment), the
+%          script produces slide TFR panels too.
 %  OUTPUT: PNGs at slide resolution in outDir.
 %
 %  Figures produced:
-%    1) ITPC, one representative channel (large)          -> _slide_itpc_<chan>.png
-%    2) Power, one representative channel (large)          -> _slide_power_<chan>.png
-%    3) ITPC, shank-averaged (mean +/- SEM over contacts)  -> _slide_itpc_shankavg.png
-%    4) Power, shank-averaged                              -> _slide_power_shankavg.png
-%    5) Local-vs-common bootstrap (recomputed)            -> _slide_localcommon.png
+%    1) ITPC, one representative channel                     -> _slide_itpc_<chan>.png
+%    2) Power, one representative channel                    -> _slide_power_<chan>.png
+%    3) ITPC, shank-averaged (mean +/- SEM over contacts)    -> _slide_itpc_shankavg.png
+%    4) Power, shank-averaged                                -> _slide_power_shankavg.png
+%    5) Local-vs-common bootstrap (recomputed)               -> _slide_localcommon.png
+%    6) TFR, one panel per (channel x method x measure)      -> _slide_tfr_<pow|itpc>_<method>_<chan>.png
+%
+%  SNIPPET to add to compare_reref_ica_theta_pooled.m (just before the final
+%  save() call), so the .mat carries TFR arrays for this script to render.
+%  Adjust the source variable names to match your pooled-pipeline names.
+%
+%     Tfr = struct();
+%     Tfr.freqs     = tfrFreqs;      % 1 x nFreq (log-spaced Hz)
+%     Tfr.t         = tfrT;          % 1 x nTime (s from saccade)
+%     Tfr.channels  = tfrChannels;   % cell array of names, e.g. {'B3','B2','B''2'}
+%     Tfr.numCycles = tfrNumCycles;
+%     Tfr.CMR.pow   = tfrCMRPow;     % 1 x nChan cell, each nFreq x nTime, z vs baseline
+%     Tfr.CMR.itpc  = tfrCMRItpc;    % 1 x nChan cell, each nFreq x nTime, [0..1]
+%     Tfr.BIP.pow   = tfrBIPPow;
+%     Tfr.BIP.itpc  = tfrBIPItpc;
+%     save(outMat, 'R','chanList','tt','thetaBand','nSacTotal','icaInfo','Tfr','-v7.3');
 % -------------------------------------------------------------------------
 clear; clc; close all;
 
@@ -27,13 +46,6 @@ outDir    = 'D:\Data\eyetracking_data\slide_figs';
 % Representative single channel. For NY961, anterior hippocampus = B2,B3,B4
 % (100% Right-Hippocampus per anatomy). B3 is the safe middle pick.
 % NOTE: A9 is 100% white matter -- do NOT use it as a hippocampal example.
-chanToShow= 'B3';
-
-% Shank-average: average ONLY the anatomically relevant contacts, not the
-% whole shank. Set avgContacts to an explicit contact list to average those;
-% leave it empty ({}) to fall back to averaging the whole base shank in shankAvg.
-% For NY961 B shank, only B1-B4 are in/at hippocampus (B5+ are white matter),
-% so averaging all 14 dilutes the hippocampal signal with WM.
 chanToShow  = 'B''2';                       % left ant. hippocampus, middle contact
 avgContacts = {'B''1','B''2','B''3'};       % left hippocampus (all 100% Left-Hippocampus)
 avgLabel    = 'B'' (left hippocampus)';
@@ -42,6 +54,14 @@ methodsToPlot = {'CMR','WMREF','ICA','BIP'};   % subset/order of methods to draw
 localWin  = [0.05 0.45]; % post-saccade window for the bootstrap (match your run)
 fontSz    = 20;          % base font size for slides
 lineW     = 2.5;         % line width
+
+% ---- TFR slide panels (needs a Tfr struct in the .mat, see header snippet) ----
+plotTFR      = true;
+tfrChanShow  = {chanToShow};                    % channels to render TFR for; add more if wanted
+tfrMethods   = {'CMR','BIP'};                   % which references to render as separate PNGs
+tfrThetaBand = [4 8];                           % dashed reference lines on the TFR
+tfrFreqTicks = [2 4 6 8 10 15 20 30];           % y-axis label ticks (log placement)
+
 if ~exist(outDir,'dir'), mkdir(outDir); end
 
 % slide-friendly colours (match the pipeline)
@@ -99,6 +119,51 @@ if isfield(R,'BIP')
     bootstrapPanel(R, tt, chanList, localWin, fontSz, tag('localcommon'), Nsac);
 else
     fprintf('No BIP in R -- skipping bootstrap figure.\n');
+end
+
+%% 6) TFR slide panels ------------------------------------------------------
+if plotTFR
+    if ~isfield(S,'Tfr')
+        fprintf(['[TFR] No Tfr struct in %s\n' ...
+                 '      -> skipping TFR slide figures.\n' ...
+                 '      Add the TFR save block to compare_reref_ica_theta_pooled.m ' ...
+                 '(see the header of this file) and re-run the pooled pipeline.\n'], ...
+                 matFile);
+    else
+        Tfr = S.Tfr;
+        assert(isfield(Tfr,'freqs') && isfield(Tfr,'t') && isfield(Tfr,'channels'), ...
+            'Tfr is missing required fields (needs freqs, t, channels).');
+        for c = 1:numel(tfrChanShow)
+            chName = tfrChanShow{c};
+            kt = find(strcmp(Tfr.channels, chName), 1);
+            if isempty(kt)
+                warning('TFR channel %s not present in Tfr.channels (%s); skipping.', ...
+                    chName, strjoin(Tfr.channels, ', '));
+                continue;
+            end
+            for m = 1:numel(tfrMethods)
+                mm = tfrMethods{m};
+                if ~isfield(Tfr, mm)
+                    warning('Method %s not in Tfr; skipping.', mm);
+                    continue;
+                end
+                % power panel
+                if isfield(Tfr.(mm),'pow') && numel(Tfr.(mm).pow) >= kt ...
+                        && ~isempty(Tfr.(mm).pow{kt})
+                    tfrSlidePanel(Tfr.(mm).pow{kt}, Tfr.freqs, Tfr.t, 'pow', ...
+                        mm, chName, fontSz, tfrThetaBand, tfrFreqTicks, ...
+                        tag(sprintf('tfr_pow_%s_%s',  mm, slug(chName))), Nsac);
+                end
+                % ITPC panel
+                if isfield(Tfr.(mm),'itpc') && numel(Tfr.(mm).itpc) >= kt ...
+                        && ~isempty(Tfr.(mm).itpc{kt})
+                    tfrSlidePanel(Tfr.(mm).itpc{kt}, Tfr.freqs, Tfr.t, 'itpc', ...
+                        mm, chName, fontSz, tfrThetaBand, tfrFreqTicks, ...
+                        tag(sprintf('tfr_itpc_%s_%s', mm, slug(chName))), Nsac);
+                end
+            end
+        end
+    end
 end
 
 fprintf('Done. Slide figures written to %s\n', outDir);
@@ -193,6 +258,85 @@ ttl = 'local vs common-mode';
 if ~isnan(Nsac), ttl = sprintf('local vs common-mode  (N = %d saccades)', Nsac); end
 title(tl, ttl, 'FontName','Arial','FontSize',fontSz-2,'FontWeight','bold');
 exportSlide(fh, outPng);
+end
+
+function tfrSlidePanel(Z, f, t, field, method, chName, fontSz, thetaBand, freqTicks, outPng, Nsac)
+% One large slide-styled TFR panel for a single channel/method/measure.
+%   Z         : nFreq x nTime matrix (power z or ITPC).
+%   f         : 1 x nFreq (Hz, monotonically increasing, log-spaced OK).
+%   t         : 1 x nTime (s from saccade onset).
+%   field     : 'pow' (diverging redblue, symmetric CLim) or 'itpc' (hot, [0 max]).
+%   method    : label for title, e.g. 'CMR', 'BIP'.
+%   thetaBand : 2-vector of Hz values to mark with horizontal dashed lines.
+%   freqTicks : Hz values for y-axis ticks (positioned via log-space interp).
+if isempty(Z) || all(isnan(Z(:)))
+    warning('Empty/NaN TFR for %s %s %s; skipping.', chName, method, field);
+    return;
+end
+f = f(:).';    % row
+if size(Z,1) ~= numel(f)
+    error('TFR size mismatch: Z is %dx%d but freqs has %d entries.', ...
+        size(Z,1), size(Z,2), numel(f));
+end
+
+fh = figure('Color','w','Position',[100 100 1000 640]);
+ax = axes(fh);
+imagesc(ax, t, 1:numel(f), Z);          % y axis in row-index units (for log placement)
+set(ax, 'YDir','normal');
+
+% log-spaced y ticks (Hz -> row index via linear interp)
+ticks = freqTicks(freqTicks >= min(f) & freqTicks <= max(f));
+yt    = interp1(f, 1:numel(f), ticks, 'linear');
+set(ax, 'YTick', yt, 'YTickLabel', arrayfun(@(x) sprintf('%g',x), ticks, 'uni', false));
+
+% colormap and CLim
+if strcmpi(field,'pow')
+    colormap(ax, redblue(256));
+    m = max(abs(Z(:))); if m == 0 || isnan(m), m = 1; end
+    set(ax, 'CLim', [-m m]);
+    cbLabel = 'power (z vs baseline)';
+    ttlMeas = 'power';
+else
+    colormap(ax, hot(256));
+    hi = max(Z(:)); if hi == 0 || isnan(hi), hi = 1; end
+    set(ax, 'CLim', [0 hi]);
+    cbLabel = 'ITPC';
+    ttlMeas = 'ITPC';
+end
+cb = colorbar(ax);
+ylabel(cb, cbLabel, 'FontName','Arial','FontSize',fontSz);
+set(cb, 'FontName','Arial','FontSize',fontSz-4);
+
+% theta band dashed lines (drawn in row-index units) and t=0
+hold(ax,'on');
+for fb = thetaBand
+    idx = interp1(f, 1:numel(f), fb, 'linear');
+    if ~isnan(idx)
+        plot(ax, [t(1) t(end)], [idx idx], ':', 'Color',[0.4 0.4 0.4], 'LineWidth',1.2);
+    end
+end
+xline(ax, 0, ':', 'Color',[0.4 0.4 0.4], 'LineWidth',1.2);
+
+set(ax, 'FontName','Arial','FontSize',fontSz,'LineWidth',1.2);
+xlabel(ax, 'time from saccade onset (s)', 'FontName','Arial','FontSize',fontSz);
+ylabel(ax, 'frequency (Hz)', 'FontName','Arial','FontSize',fontSz);
+
+ttl = sprintf('%s  -  %s  -  %s', chName, method, ttlMeas);
+if ~isnan(Nsac), ttl = sprintf('%s   (N = %d saccades)', ttl, Nsac); end
+title(ax, ttl, 'FontName','Arial','FontSize',fontSz+2, 'FontWeight','bold');
+
+xlim(ax, [t(1) t(end)]);
+exportSlide(fh, outPng);
+end
+
+function c = redblue(n)
+% diverging blue-white-red colormap (pipeline-compatible)
+if nargin < 1, n = 256; end
+half = floor(n/2); rest = n - half;
+r = [linspace(0.2,1,half), ones(1,rest)];
+g = [linspace(0.2,1,half), linspace(1,0.2,rest)];
+b = [ones(1,half),         linspace(1,0.2,rest)];
+c = [r(:), g(:), b(:)];
 end
 
 function ck = shankContacts(chanList, shankName)

@@ -72,7 +72,7 @@ localWin          = [0.05 0.45];
 %   - a spike artifact = vertical broadband streak at t=0, narrow in time
 % Memory-safe (running sums over trials, like the rest of the pipeline).
 plotTFR      = true;
-tfrChannels  = {'B3','B2'};        % target contacts (hippocampal). Add 'B''2' for left hemi.
+tfrChannels  = {'B3','B2','B''2'}; % target contacts (hippocampal): right B3/B2, left B'2
 tfrFreqRange = [2 30];             % Hz, display range for the maps
 tfrNumFreq   = 50;                 % frequency rows (log-spaced)
 tfrNumCycles = 5;                  % wavelet cycles FOR THE MAP. Lower than the
@@ -322,6 +322,18 @@ if plotTFR && ~isempty(tfrChannels)
     nF = numel(tfrFreqs); nTt = numel(win);
     baseMaskT = tt>=baselineWin(1) & tt<=baselineWin(2);
 
+    % Accumulator for saving TFR arrays into the .mat (used by make_slide_figures).
+    % One cell per tfrChannels entry; empty if that method/channel had no data.
+    Tfr = struct();
+    Tfr.freqs     = tfrFreqs;
+    Tfr.t         = tt;
+    Tfr.channels  = tfrChannels;
+    Tfr.numCycles = tfrNumCycles;
+    Tfr.CMR.pow   = cell(1, numel(tfrChannels));
+    Tfr.CMR.itpc  = cell(1, numel(tfrChannels));
+    Tfr.BIP.pow   = cell(1, numel(tfrChannels));
+    Tfr.BIP.itpc  = cell(1, numel(tfrChannels));
+
     for t = 1:numel(tfrChannels)
         ch = tfrChannels{t};
         % running sums per method: power (z accumulation) + unit phasors
@@ -356,6 +368,13 @@ if plotTFR && ~isempty(tfrChannels)
             POW.(nm{1})  = A.(nm{1}).powSum / A.(nm{1}).n;
             ITPC.(nm{1}) = abs(A.(nm{1}).phSum) / A.(nm{1}).n;
         end
+
+        % stash into the Tfr accumulator for saving (leave empty if the method
+        % had no data for this channel; make_slide_figures skips empties)
+        if isfield(POW,'CMR'),  Tfr.CMR.pow{t}  = POW.CMR;  end
+        if isfield(ITPC,'CMR'), Tfr.CMR.itpc{t} = ITPC.CMR; end
+        if isfield(POW,'BIP'),  Tfr.BIP.pow{t}  = POW.BIP;  end
+        if isfield(ITPC,'BIP'), Tfr.BIP.itpc{t} = ITPC.BIP; end
 
         % ITPC chance floor + Rayleigh p<0.05 line for annotation
         Nt = max([A.CMR.n, A.BIP.n]);
@@ -402,8 +421,13 @@ if plotTFR && ~isempty(tfrChannels)
     end
 end
 
+% Assemble the save list. Tfr is only present if plotTFR ran; adding it
+% conditionally lets make_slide_figures pick it up when available but leaves
+% older-style saves valid. -v7.3 for headroom if more TFR channels are added.
+saveVars = {'R','chanList','tt','thetaBand','moviesToPool','perMovieN','nSacTotal','icaInfo'};
+if exist('Tfr','var'), saveVars{end+1} = 'Tfr'; end
 save(fullfile(outDir, sprintf('%s_%s_ica_compare.mat', subID, poolTag)), ...
-    'R','chanList','tt','thetaBand','moviesToPool','perMovieN','nSacTotal','icaInfo');
+    saveVars{:}, '-v7.3');
 fprintf('Done. Pooled comparison figures in %s\n', outDir);
 
 %% ======================= local functions ================================
