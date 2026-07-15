@@ -37,11 +37,28 @@ subID       = 'NY961';
 block       = 2;
 moviesToPool = [];                 % [] = auto-discover all movies in the block;
                                    % or e.g. [1 2 3] to pool specific movies
-shanks      = {'A'};               % shanks to SHOW (one or a few; per-shank figures)
-% Per-shank white-matter contacts for the WMREF condition. Fill with this
-% subject's ACTUAL WM contacts for every shank in 'shanks'. Primed shanks in
-% double quotes. A shank not in the map falls back to unreferenced (guarded).
-wmRef       = {'A','A9'; "A'","A'9"};    % <-- REPLACE with NY961's real WM contacts
+shanks      = {'A','B','D','E','AT'};   % analyze+show these. Note: expandShanks
+                                   % erases primes when matching, so 'A' also
+                                   % pulls A', 'B' pulls B', 'E' pulls E'. This
+                                   % set therefore covers A/A'/B/B'/D/E/E'/AT --
+                                   % every shank in bootstrapContactSet and every
+                                   % WM anchor in wmRef below.
+% Per-shank white-matter contacts for the WMREF condition. Each row maps a
+% shank prefix to one clean 100%-WM contact on that shank (from the NY961
+% coordinates.xlsx parse). A shank not in the map falls back to unreferenced
+% (guarded), which is why AT/D/E previously showed a bogus WMREF line.
+% Primed shanks use double-quoted keys so the '' doesn't terminate the string.
+% NOTE: A'9 is NOT clean (63% WM + 37% MT cortex) -- use A'7 instead.
+wmRef = { ...
+    'A',   'A9';   ...   % 100% WM
+    "A'",  "A'7";  ...   % A'9 is contaminated; A'7 is clean WM
+    'B',   'B8';   ...   % 100% WM
+    "B'",  "B'8";  ...   % 100% WM (B'7 also clean)
+    'D',   'D8';   ...   % 100% WM
+    'E',   'E7';   ...   % 100% WM
+    "E'",  "E'7";  ...   % 100% WM
+    'AT',  'AT8';  ...   % 100% WM
+    };
 applyNotch  = true;
 
 % theta / wavelet
@@ -74,6 +91,15 @@ hpForICA        = 30;              % Hz, high-pass cutoff for the ICA fit only
 showWaveform      = true;
 plotLocalVsCommon = true;
 localWin          = [0.05 0.45];
+% Restrict the local-vs-common bootstrap to a named set of contacts. The
+% bootstrap averages the BIP-minus-reference theta difference ACROSS contacts,
+% so feeding it null contacts (WM, thalamus, entorhinal edge) dilutes the
+% effect -- the 108-contact run gave BIP-CMR +0.10, p=0.27, versus +0.36 on the
+% A-shank-only run. Set this to the contacts where the effect actually lives
+% (hippocampus + parahippocampal) to test whether BIP preserves theta THERE.
+% {} = use every loaded contact (old behaviour). Names must match chanList
+% exactly (primed shanks use straight quotes, e.g. 'B''2').
+bootstrapContactSet = {'B1','B2','B3','B4','B''1','B''2','B''3','D1','D2','D3','D4'};
 
 % time-frequency (TFR) diagnostic: full-frequency saccade-locked power + ITPC
 % maps for a few target channels, CMR vs bipolar side by side. This is the
@@ -82,13 +108,14 @@ localWin          = [0.05 0.45];
 %   - a spike artifact = vertical broadband streak at t=0, narrow in time
 % Memory-safe (running sums over trials, like the rest of the pipeline).
 plotTFR      = true;
-tfrChannels  = {'B3','B2','B''2','A4'};  % right ant. hippocampus B3/B2, left B'2,
-                                          % plus A4 = right amygdala/hippocampus
-                                          % border. A4 showed strong BIP theta in the
-                                          % shank-A power plot, so include it to see
-                                          % whether the horizontal theta band shows up
-                                          % there too (would be a third contact
-                                          % independently confirming local origin).
+tfrChannels  = {'B3','B2','B''2','D3','D2','E''2'};
+                                          % B3/B2 right hippocampus, B'2 left
+                                          % hippocampus, D3/D2 right parahippocampal
+                                          % (strongest ITPC in the dataset), E'2 left
+                                          % entorhinal (96% ento) as an anatomical
+                                          % control -- expected null. A4 was dropped:
+                                          % it's an amygdala/ventricle border contact,
+                                          % not hippocampus, so it never belonged here.
 tfrFreqRange = [2 30];             % Hz, display range for the maps
 tfrNumFreq   = 50;                 % frequency rows (log-spaced)
 tfrNumCycles = 5;                  % wavelet cycles FOR THE MAIN MAP saved to .mat.
@@ -333,6 +360,20 @@ end
 if plotLocalVsCommon
     postMask = tt >= localWin(1) & tt <= localWin(2);
     baselines = {'CMR','WMREF'};
+    % Which contacts feed the bootstrap. Empty -> all loaded contacts.
+    if isempty(bootstrapContactSet)
+        bootMask = true(numel(chanList),1);
+        bootTag  = sprintf('%d contacts (all)', numel(chanList));
+    else
+        bootMask = ismember(chanList, bootstrapContactSet);
+        missing  = setdiff(bootstrapContactSet, chanList);
+        if ~isempty(missing)
+            warning('bootstrapContactSet: %d name(s) not in chanList and skipped: %s', ...
+                numel(missing), strjoin(missing, ', '));
+        end
+        bootTag = sprintf('%d of %d requested contacts', nnz(bootMask), numel(bootstrapContactSet));
+        fprintf('  bootstrap restricted to: %s\n', strjoin(chanList(bootMask), ', '));
+    end
     fh = figure('Color','w','Position',[80 80 520 260*numel(baselines)], ...
         'Name','local vs common-mode: bipolar minus reference (pooled)');
     tl = tiledlayout(numel(baselines),1,'Padding','compact','TileSpacing','compact');
@@ -340,6 +381,7 @@ if plotLocalVsCommon
         refName = baselines{bi};
         d = nan(numel(chanList),1);
         for kc = 1:numel(chanList)
+            if ~bootMask(kc), continue; end
             pb = R.BIP.pow{kc}; pr = R.(refName).pow{kc};
             if all(isnan(pb)) || all(isnan(pr)), continue; end
             d(kc) = mean(pb(postMask)) - mean(pr(postMask));
@@ -356,8 +398,8 @@ if plotLocalVsCommon
             refName, mean(bm), ci(1), ci(2), pTwo, sig), 'Interpreter','none');
         xlabel(ax,'\Delta theta power (bipolar - reference), z'); ylabel(ax,'bootstraps');
     end
-    title(tl, sprintf('%s %s - local vs common-mode (post-saccade %.0f-%.0f ms, %d contacts, N=%d saccades)', ...
-        subID, poolTag, localWin(1)*1000, localWin(2)*1000, numel(chanList), nSacTotal),'Interpreter','none');
+    title(tl, sprintf('%s %s - local vs common-mode (post-saccade %.0f-%.0f ms, %s, N=%d saccades)', ...
+        subID, poolTag, localWin(1)*1000, localWin(2)*1000, bootTag, nSacTotal),'Interpreter','none');
     exportFig(fh, fullfile(outDir, sprintf('%s_%s_local_vs_common.png', subID, poolTag)));
     fprintf('  local-vs-common-mode (pooled): BIP<ref (negative) = common-mode; straddles 0 = local.\n');
 end
