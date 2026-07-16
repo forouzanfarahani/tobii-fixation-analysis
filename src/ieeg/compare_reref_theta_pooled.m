@@ -71,7 +71,11 @@ nFreq       = 40;
 nCycles     = 7;
 epochWin    = [-0.5 0.5];
 baselineWin = [-0.4 -0.1];
-isiGate     = 0.3;                 % s; drop saccades preceded by <isiGate
+% Symmetric ISI gate: drop saccades whose PRECEDING or FOLLOWING neighbour
+% is closer than isiGate seconds. The old one-sided cull only cleaned the
+% pre-saccade baseline; a saccade at +150 ms leaks into the post-saccade
+% window where the theta lives, so gate both sides.
+isiGate     = 0.2;                 % s; both sides
 
 % diagnostics
 showWaveform      = true;
@@ -492,7 +496,14 @@ Sfx = load(fpath);
 [sacTable, tobiiOnsetUs] = getSaccades(Sfx);
 edfSec  = tobiiToEDF(sacTable.start_tobii_us, startSec, tobiiOnsetUs, fs);
 sacSamp = round((edfSec - D.t(1))*fs) + 1;
-isi = [inf; diff(sort(edfSec))]; sacSamp = sacSamp(isi >= isiGate);
+% symmetric ISI gate: preceding AND following neighbour both >= isiGate
+[edfSecSorted, ord] = sort(edfSec);
+isiPre  = [inf;  diff(edfSecSorted)];
+isiPost = [diff(edfSecSorted); inf];
+keepIsi = isiPre >= isiGate & isiPost >= isiGate;
+sacSamp = sacSamp(ord(keepIsi));
+fprintf('  movie %d: ISI gate %.0f ms both sides kept %d/%d saccades\n', ...
+    movieNum, isiGate*1000, sum(keepIsi), numel(edfSec));
 win = round(epochWin(1)*fs):round(epochWin(2)*fs);
 edgeOK = sacSamp+win(1)>=1 & sacSamp+win(end)<=size(D.data,2);
 sacSamp = sacSamp(edgeOK);
