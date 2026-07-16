@@ -22,8 +22,8 @@ nBins    = 40;             % used only where binWidth below is empty
 % Bin WIDTHS (ms / px). Set a clean multiple of the tracker frame period to
 % avoid a comb/sawtooth artifact from quantized durations. Tobii @120 Hz -> ~8.33
 % ms/frame, so 25 ms = 3 frames divides the grid evenly. Empty [] -> use nBins.
-intervalBinMs  = 25;       % ms (frame-aligned)
-durationBinMs  = 25;       % ms (frame-aligned) — fixes the fixation-duration comb
+intervalBinMs  = 50;       % ms (frame-aligned)
+durationBinMs  = 50;       % ms (frame-aligned) — fixes the fixation-duration comb
 amplitudeBin   = [];       % px; [] -> nBins (amplitude isn't frame-quantized)
 % Fixed bin ranges (leave empty [] to auto-set from the pooled data, robustly)
 intervalRange = [0 1000];   % ms
