@@ -434,10 +434,14 @@ catch
 end
 if isempty(modelledAll)
     % reconstruct from the time-expanded design matrix and betas
-    % EEG.unfold.Xdc : (time x (nPred*nTimeexpand)),  EEG.unfold.beta_dc : chan x that
+    % EEG.unfold.Xdc : (time x P),  EEG.unfold.beta_dc : chan x nBasis x nPred
+    % (P == nBasis*nPred). Flatten beta_dc back to (chan x P) in the SAME
+    % column-major order Xdc uses, then modelled = Xdc * betaFlat'.
     Xdc  = EEG.unfold.Xdc;                   % sparse time x P
-    bdc  = EEG.unfold.beta_dc;               % chan x P  (deconv betas, time-expanded)
-    modelledAll = (Xdc * bdc.').';           % chan x time
+    bdc  = EEG.unfold.beta_dc;               % chan x nBasis x nPred (3-D)
+    nChanB = size(bdc,1);
+    bFlat  = reshape(bdc, nChanB, []);       % chan x P  (P columns match Xdc)
+    modelledAll = (Xdc * bFlat.').';         % chan x time
 end
 
 % self kernel (condensed evoked beta) per channel, at epoch samples
