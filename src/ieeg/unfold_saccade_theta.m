@@ -332,6 +332,20 @@ X = EEG.unfold.Xdc;                 % (time x P), sparse
 Y = EEG.data.';                     % (time x chan)
 P = size(X,2);
 
+% capture the shape uf_glmfit already produced so we write back IDENTICALLY.
+% uf_condense expects beta_dc as (chan x nBasis x nPred), then does
+% beta_dc(ch,:,pred)*timebasis. We solve in the flat P-column space and
+% reshape into this exact 3-D layout. P must equal nBasis*nPred.
+betaRef = EEG.unfold.beta_dc;       % (chan x nBasis x nPred) from uf_glmfit
+szRef   = size(betaRef);
+nChan   = szRef(1);
+if numel(szRef) < 3, szRef(3) = 1; end
+nBasis  = szRef(2);
+nPred   = szRef(3);
+assert(nBasis*nPred == P, ...
+    'ridgeGlmfit: P (%d) ~= nBasis*nPred (%d*%d). Design/beta shape mismatch.', ...
+    P, nBasis, nPred);
+
 XtX = X.' * X;                      % (P x P), sparse -> full below
 XtX = full(XtX);
 XtY = X.' * Y;                      % (P x chan)
@@ -353,13 +367,43 @@ A   = XtX + lam * diag(double(penalize));
 % symmetric positive-definite -> Cholesky; fall back to backslash
 [Rc,pchol] = chol(A);
 if pchol == 0
-    beta = Rc \ (Rc.' \ XtY);       % (P x chan)
+    betaFlat = Rc \ (Rc.' \ XtY);   % (P x chan)
 else
-    beta = A \ XtY;
+    betaFlat = A \ XtY;
+end
+betaFlat = betaFlat.';              % (chan x P), P columns = beta_dc flattened
+
+% Reshape our ridge solution (chan x P) into uf_glmfit's 3-D layout. Both come
+% from the SAME Xdc column ordering, so MATLAB's column-major reshape lines them
+% up. We verify this below rather than assume it.
+betaRidge = reshape(betaFlat, nChan, nBasis, nPred);
+
+% structural round-trip guard: reshape must be invertible & shape-correct
+assert(isequal(size(betaRidge), size(betaRef)), ...
+    'ridgeGlmfit: reshaped ridge beta shape ~= uf_glmfit beta shape.');
+
+% numeric ordering check: confirm the flat->3D reshape lands betas in the same
+% slots uf_glmfit used. We compare a lightly-stabilized direct solve against
+% uf_glmfit's beta_dc. A tiny epsilon (relative to the mean diagonal) makes the
+% solve well-posed even for the ill-conditioned near-periodic design, without
+% materially changing values, so this check runs on real data instead of being
+% skipped. A wrong reshape ordering makes relErr ~O(1) and errors out loudly.
+epsChk = 1e-6 * mean(diag(XtX));
+beta0  = reshape(((XtX + epsChk*eye(P)) \ XtY).', nChan, nBasis, nPred);
+denom  = max(abs(betaRef(:)));
+if denom > 0
+    relErr = max(abs(beta0(:) - betaRef(:))) / denom;
+    if relErr > 5e-2
+        error(['ridgeGlmfit: reshaped solve disagrees with uf_glmfit ' ...
+               '(rel err %.2g) -> beta_dc reshape ordering is wrong; ' ...
+               'do NOT trust the rERP. Check basis-vs-pred column order.'], relErr);
+    else
+        fprintf('    [ridge] ordering check OK (rel err %.1e), lambda=%.3g\n', relErr, lam);
+    end
 end
 
-EEG.unfold.beta_dc = beta.';        % (chan x P), matches uf_glmfit output
-EEG.unfold.channel = 1:size(Y,2);
+EEG.unfold.beta_dc = betaRidge;
+EEG.unfold.channel = 1:nChan;
 end
 
 %% ========================================================================
