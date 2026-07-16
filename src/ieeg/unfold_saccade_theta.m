@@ -26,9 +26,12 @@ function unfold_saccade_theta(subID, block, moviesToPool)
 %   Model: intercept-only, y ~ 1 (one saccade response). Face/non-face predictor
 %   is added later by extending cfgDesign.formula and the event struct.
 %
-%   Requires: Unfold (uf_* on path) and EEGLAB (eeg_emptyset, eeg_checkset), plus
-%   this repo's front-end helpers (ieeg_common, ieeg_reref, loadMovieWindow,
-%   tobiiToEDF) which must be on the path.
+%   Requires: Unfold (uf_* on path) plus this repo's front-end helpers
+%   (ieeg_common, ieeg_reref, loadMovieWindow, tobiiToEDF) on the path. Does NOT
+%   need EEGLAB core: the EEG struct is built by hand (makeEEG) and events are
+%   pre-sorted, so eeg_emptyset / eeg_checkset are not called. If a uf_* function
+%   still errors on a missing eeg_* (Unfold bundles only a partial EEGLAB), add a
+%   passthrough shim eeg_checkset.m on the path: function EEG=eeg_checkset(EEG,~), end
 
 if nargin < 1, subID = 'NY961'; end
 if nargin < 2, block = 2; end
@@ -48,17 +51,29 @@ wmRef       = {'A','A9'; 'A''','A''7'; 'B','B8'; 'B''','B''8'; ...
                'D','D8'; 'E','E7'; 'E''','E''7'; 'AT','AT8'};   %#ok<NASGU> (WMREF not used here)
 tfrChannels = {'B3','B2','B''2','D3','D2','E''2'};
 
-ufWin       = [-0.5 1.0];        % asymmetric analysis window (s)
+ufWin       = [-0.5 1.0];        % DISPLAY window (what you want to see), s.
+tfrPad      = 0.75;              % s of extra data each side for wavelet support.
+                                 % The TFR is COMPUTED on [ufWin +/- tfrPad] so
+                                 % every displayed time point has a full wavelet
+                                 % under it, then cropped back to ufWin. This is
+                                 % what removes the low-freq corner glow at the
+                                 % edge: a 5-cycle Morlet at 2 Hz needs ~1.25 s of
+                                 % support, so +1.0 s must sit well inside the
+                                 % computed epoch, not at its edge.
 thetaBand   = [4 8];
 freqRange   = [2 30];
 nFreq       = 40;
-tfrCycles   = 5;                 % match the .mat map in the main pipeline
+tfrCycles   = 5;                 % keep at 5: comparable to gated pipeline + prior
+                                 % runs. More cycles (7) would smear a ~2-cycle
+                                 % transient in time and worsen edge leakage.
 baselineWin = [-0.4 -0.1];       % for TFR z-scoring, inside the pre-saccade span
 methods     = {'CMR','BIP'};
 
 freqs     = logspace(log10(freqRange(1)), log10(freqRange(2)), nFreq);
 thetaMask = freqs>=thetaBand(1) & freqs<=thetaBand(2);
-poolTag   = 'b2_pooled';
+% window stamp in the tag so different windows do not overwrite each other's files
+winTag  = sprintf('w%dto%d', round(ufWin(1)*1000), round(ufWin(2)*1000));
+poolTag = sprintf('b2_pooled_%s', winTag);
 
 %% ---- PASS 1: per movie, fit GLM, accumulate rERP + corrected TFR --------
 % Accumulators are running sums over movies (rERP) and over trials (TFR),
@@ -69,7 +84,7 @@ tt = [];  % epoch time vector, set on first movie
 
 for mv = moviesToPool
     L = fitOneMovieUnfold(subID, block, mv, taskDir, timesDir, fixDir, ...
-        methods, ufWin, freqs, thetaMask, tfrCycles, baselineWin, tfrChannels, applyNotch);
+        methods, ufWin, tfrPad, freqs, thetaMask, tfrCycles, baselineWin, tfrChannels, applyNotch);
     if isempty(L), continue; end
     nMovies = nMovies + 1;
     if isempty(tt), tt = L.tt; chanList = L.chanList; rerpT = L.rerpT; end
@@ -141,7 +156,7 @@ end
 
 %% ========================================================================
 function L = fitOneMovieUnfold(subID, block, movieNum, taskDir, timesDir, fixDir, ...
-    methods, ufWin, freqs, thetaMask, tfrCycles, baselineWin, tfrChannels, applyNotch)
+    methods, ufWin, tfrPad, freqs, thetaMask, tfrCycles, baselineWin, tfrChannels, applyNotch)
 L = [];
 [startSec, endSec] = loadMovieWindow(timesDir, subID, block, movieNum);
 edfPath = fullfile(taskDir, sprintf('%s_FilmFest_Block%d.EDF', subID, block));
@@ -168,9 +183,19 @@ if numel(sacSamp) < 5, warning('movie %d: only %d saccades, skipping', movieNum,
 [datCMR, labCMR] = ieeg_reref(D.data, D.labels, 'median');
 [datBIP, labBIP] = ieeg_reref(D.data, D.labels, 'bipolar');
 
+% DISPLAY window (what gets saved/plotted)
 win  = round(ufWin(1)*fs):round(ufWin(2)*fs);
 tt   = win/fs;
-baseMask = tt>=baselineWin(1) & tt<=baselineWin(2);
+% PADDED window for TFR computation: extend by tfrPad each side so every
+% displayed time point has full wavelet support. Cropped back to `win` below.
+winTfr = round((ufWin(1)-tfrPad)*fs):round((ufWin(2)+tfrPad)*fs);
+ttTfr  = winTfr/fs;
+% exact crop: the display samples are a contiguous block inside winTfr.
+% Match by sample offset (integers), not float time, so counts line up exactly.
+[~, cropStart] = ismember(win(1),   winTfr);
+cropIdx = cropStart:(cropStart + numel(win) - 1);
+assert(cropIdx(end) <= numel(winTfr), 'tfr crop exceeds padded window');
+baseMaskTfr = ttTfr>=baselineWin(1) & ttTfr<=baselineWin(2);  % baseline on padded grid
 chanList = labCMR(:)';                    % full montage channel list (CMR labels)
 
 L = struct(); L.fs=fs; L.tt=tt; L.chanList=chanList; L.nSac=numel(sacSamp);
@@ -180,8 +205,8 @@ MM = {'CMR', datCMR, labCMR; 'BIP', datBIP, labBIP};
 for m = 1:size(MM,1)
     nm = MM{m,1}; dat = MM{m,2}; lab = MM{m,3};
 
-    % ---- build EEG struct (full montage) ----
-    EEG = eeg_emptyset();
+    % ---- build EEG struct (full montage), no EEGLAB core needed ----
+    EEG = makeEEG();                       % local, avoids eeg_emptyset
     EEG.data   = dat;                     % channels x time
     EEG.srate  = fs;
     EEG.nbchan = size(dat,1);
@@ -192,11 +217,14 @@ for m = 1:size(MM,1)
     EEG.times  = (0:EEG.pnts-1)/fs*1000;
     EEG.chanlocs = struct('labels', lab(:)');
 
-    % events: one 'saccade' per sacSamp (latency in samples, 1-based)
-    latc = num2cell(sacSamp);
-    [EEG.event(1:numel(latc)).latency] = latc{:};
-    [EEG.event(1:numel(latc)).type]    = deal('saccade');
-    EEG = eeg_checkset(EEG, 'eventconsistency');
+    % events: one 'saccade' per sacSamp (latency in samples, 1-based), sorted.
+    % Sorting by latency replaces what eeg_checkset('eventconsistency') did.
+    ss = sort(sacSamp(:));
+    ev = struct('latency', num2cell(ss.'), ...
+                'type',    repmat({'saccade'}, 1, numel(ss)), ...
+                'urevent', num2cell(1:numel(ss)));
+    EEG.event   = ev;
+    EEG.urevent = ev;
 
     % ---- Unfold: design -> time-expand -> fit ----
     cfgDesign = struct('eventtypes', {{'saccade'}}, 'formula', 'y ~ 1');
@@ -237,9 +265,11 @@ for m = 1:size(MM,1)
         ci = find(strcmp(lab, ch), 1);
         if isempty(ci), ci = find(startsWith(lab, [ch '-']), 1); end
         if isempty(ci), continue; end
-        [ps, phs, nn] = tfrEpochs(corr(ci,:), fs, sacSamp, win, freqs, tfrCycles, baseMask);
-        L.(nm).powSum{t} = ps;
-        L.(nm).phSum{t}  = phs;
+        % compute on the PADDED window (full wavelet support at every point),
+        % baseline on the padded grid, then CROP to the display window.
+        [ps, phs, nn] = tfrEpochs(corr(ci,:), fs, sacSamp, winTfr, freqs, tfrCycles, baseMaskTfr);
+        L.(nm).powSum{t} = ps(:, cropIdx);
+        L.(nm).phSum{t}  = phs(:, cropIdx);
         L.(nm).tfrN(t)   = nn;
     end
 end
@@ -340,12 +370,20 @@ for t = 1:numel(tfrChannels)
     kc = find(strcmp(chanList, ch),1);
     if isempty(kc), continue; end
     fh = figure('Color','w','Position',[100 100 700 300]); ax = axes(fh); hold(ax,'on');
+    hLine = gobjects(1, numel(methods)); drew = false(1, numel(methods));
     for m = 1:numel(methods)
         nm = methods{m};
-        plot(ax, rerpT, R.(nm).rerp{kc}, 'Color', cols.(nm), 'LineWidth', 1.3);
+        y = R.(nm).rerp{kc};
+        if isempty(y) || all(y==0), continue; end       % method not present -> skip
+        y = reshape(y, 1, []);                            % force row so it is ONE line
+        hLine(m) = plot(ax, rerpT(:)', y, 'Color', cols.(nm), 'LineWidth', 1.3);
+        drew(m)  = true;
     end
     xline(ax,0,'k:'); xlabel(ax,'time from saccade onset (s)'); ylabel(ax,'deconvolved \muV');
-    legend(ax, methods, 'Location','best'); box(ax,'on');
+    if any(drew)
+        legend(ax, hLine(drew), methods(drew), 'Location','best');  % handles<->labels aligned
+    end
+    box(ax,'on');
     title(ax, sprintf('%s %s - %s deconvolved rERP (N=%d)', subID, poolTag, ch, nSac), 'Interpreter','none');
     exportFig(fh, fullfile(outDir, sprintf('%s_%s_unfold_rerp_%s.png', subID, poolTag, safeName(ch))));
     close(fh);
@@ -402,3 +440,16 @@ end
 function exportFig(fh,png)
 try, exportgraphics(fh,png,'Resolution',150); catch, print(fh,png,'-dpng'); end
 end
+
+function EEG = makeEEG()
+% Minimal EEGLAB-compatible struct, built by hand so we do not depend on
+% EEGLAB core (Unfold bundles only a PARTIAL EEGLAB: eeg_emptyset exists but
+% eeg_checkset does not). Fields are the ones Unfold's uf_* functions read.
+EEG = struct('setname','unfold', 'filename','', 'filepath','', ...
+    'srate',[], 'data',[], 'nbchan',0, 'pnts',0, 'trials',1, ...
+    'xmin',0, 'xmax',0, 'times',[], 'chanlocs',struct('labels',{}), ...
+    'event',struct('latency',{},'type',{}), 'urevent',struct('latency',{},'type',{}), ...
+    'icawinv',[], 'icaweights',[], 'icasphere',[], 'icaact',[], ...
+    'epoch',[], 'reject',struct(), 'stats',struct(), 'etc',struct());
+end
+
