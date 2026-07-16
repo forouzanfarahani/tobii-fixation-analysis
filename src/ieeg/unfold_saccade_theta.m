@@ -375,7 +375,8 @@ for t = 1:numel(tfrChannels)
         nm = methods{m};
         y = reshape(R.(nm).rerp{kc}, 1, []);             % force row FIRST so shape is settled
         if isempty(y) || all(y(:)==0), continue; end     % scalar guard (all(...(:)) is scalar)
-        hLine(m) = plot(ax, rerpT(:)', y, 'Color', cols.(nm), 'LineWidth', 1.3);
+        L = min(numel(rerpT), numel(y));                 % common length: Unfold's times grid
+        hLine(m) = plot(ax, rerpT(1:L), y(1:L), 'Color', cols.(nm), 'LineWidth', 1.3);  % and beta can differ by a sample
         drew(m)  = true;
     end
     xline(ax,0,'k:'); xlabel(ax,'time from saccade onset (s)'); ylabel(ax,'deconvolved \muV');
