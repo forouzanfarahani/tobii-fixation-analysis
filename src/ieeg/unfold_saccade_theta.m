@@ -135,11 +135,7 @@ for m = 1:numel(methods)
     end
 end
 
-%% ---- figures: rERP (long window) + corrected TFR per target -------------
-plotResults(R, methods, chanList, tfrChannels, rerpT, tt, freqs, thetaBand, ...
-    subID, poolTag, nSacTotal, outDir);
-
-%% ---- save ---------------------------------------------------------------
+%% ---- save FIRST (before plotting) so a figure bug never costs the compute -
 Tfr = struct('freqs',freqs,'t',tt,'channels',{tfrChannels}, ...
     'numCycles',tfrCycles,'thetaBand',thetaBand);
 for m = 1:numel(methods)
@@ -152,6 +148,10 @@ for m = 1:numel(methods), Rerp.(methods{m}) = R.(methods{m}).rerp; end
 save(fullfile(outDir, sprintf('%s_%s_unfold_compare.mat', subID, poolTag)), ...
     'R','Tfr','Rerp','chanList','tt','thetaBand','tfrChannels','nSacTotal','ufWin','-v7.3');
 fprintf('Saved %s_%s_unfold_compare.mat\n', subID, poolTag);
+
+%% ---- figures: rERP (long window) + corrected TFR per target -------------
+plotResults(R, methods, chanList, tfrChannels, rerpT, tt, freqs, thetaBand, ...
+    subID, poolTag, nSacTotal, outDir);
 end
 
 %% ========================================================================
@@ -373,9 +373,8 @@ for t = 1:numel(tfrChannels)
     hLine = gobjects(1, numel(methods)); drew = false(1, numel(methods));
     for m = 1:numel(methods)
         nm = methods{m};
-        y = R.(nm).rerp{kc};
-        if isempty(y) || all(y==0), continue; end       % method not present -> skip
-        y = reshape(y, 1, []);                            % force row so it is ONE line
+        y = reshape(R.(nm).rerp{kc}, 1, []);             % force row FIRST so shape is settled
+        if isempty(y) || all(y(:)==0), continue; end     % scalar guard (all(...(:)) is scalar)
         hLine(m) = plot(ax, rerpT(:)', y, 'Color', cols.(nm), 'LineWidth', 1.3);
         drew(m)  = true;
     end
