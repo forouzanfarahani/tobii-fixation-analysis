@@ -38,20 +38,41 @@ for t = 1:numel(tfrChannels)
     ch = tfrChannels{t};
     kc = find(strcmp(chanList, ch), 1);
     if isempty(kc), continue; end
-    fh = figure('Color','w','Position',[100 100 700 300]); ax = axes(fh); hold(ax,'on');
-    hLine = gobjects(1,numel(methods)); drew = false(1,numel(methods));
+    fh = figure('Color','w','Position',[100 100 760 560]);
+    tl = tiledlayout(fh,2,1,'Padding','compact','TileSpacing','compact');
+
+    axB = nexttile(tl); hold(axB,'on');
+    hB = gobjects(1,numel(methods)); drewB = false(1,numel(methods));
     for m = 1:numel(methods)
         nm = methods{m};
         y = reshape(Rerp.(nm){kc}, 1, []);
         if isempty(y) || all(y(:)==0), continue; end
-        L = min(numel(rerpT), numel(y));          % common length -> no crash
-        hLine(m) = plot(ax, rerpT(1:L), y(1:L), 'Color', cols.(nm), 'LineWidth', 1.3);
-        drew(m)  = true;
+        L = min(numel(rerpT), numel(y));
+        hB(m) = plot(axB, rerpT(1:L), y(1:L), 'Color', cols.(nm), 'LineWidth', 1.3);
+        drewB(m) = true;
     end
-    xline(ax,0,'k:'); xlabel(ax,'time from saccade onset (s)'); ylabel(ax,'deconvolved \muV');
-    if any(drew), legend(ax, hLine(drew), methods(drew), 'Location','best'); end
-    box(ax,'on');
-    title(ax, sprintf('%s - %s deconvolved rERP (N=%d)', tag, ch, nSac), 'Interpreter','none');
+    xline(axB,0,'k:'); box(axB,'on'); ylabel(axB,'deconvolved \muV'); title(axB,'broadband rERP');
+    if any(drewB), legend(axB, hB(drewB), methods(drewB), 'Location','best'); end
+
+    axT = nexttile(tl); hold(axT,'on');
+    fsRerp = 1/median(diff(rerpT));
+    hT = gobjects(1,numel(methods)); drewT = false(1,numel(methods));
+    for m = 1:numel(methods)
+        nm = methods{m};
+        y = reshape(Rerp.(nm){kc}, 1, []);
+        if isempty(y) || all(y(:)==0), continue; end
+        L = min(numel(rerpT), numel(y));
+        yf = thetaFilter(y(1:L), fsRerp, thetaBand);
+        hT(m) = plot(axT, rerpT(1:L), yf, 'Color', cols.(nm), 'LineWidth', 1.4);
+        drewT(m) = true;
+    end
+    xline(axT,0,'k:'); yline(axT,0,'-','Color',[.7 .7 .7]); box(axT,'on');
+    xlabel(axT,'time from saccade onset (s)');
+    ylabel(axT,sprintf('%g-%g Hz filtered \\muV', thetaBand(1), thetaBand(2)));
+    title(axT,'theta-filtered rERP (count phase-aligned cycles here)');
+    if any(drewT), legend(axT, hT(drewT), methods(drewT), 'Location','best'); end
+
+    title(tl, sprintf('%s - %s deconvolved rERP (N=%d)', tag, ch, nSac), 'Interpreter','none');
     saveFig(fh, fullfile(outDir, sprintf('%s_unfold_rerp_%s.png', tag, safeName(ch))));
     close(fh);
 end
@@ -93,4 +114,32 @@ end
 function s = safeName(ch), s = strrep(ch,'''','_'); end
 function saveFig(fh,png)
 try, exportgraphics(fh,png,'Resolution',150); catch, print(fh,png,'-dpng'); end
+end
+
+function yf = thetaFilter(y, fs, band)
+% Zero-phase band-pass for the theta-filtered rERP trace (toolbox-optional).
+y = y(:)';
+ord = round(3 * fs / band(1));
+ord = min(ord, floor((numel(y)-1)/3));
+ord = max(ord, 4);
+try
+    b = fir1(ord, band/(fs/2), 'bandpass');
+    yf = filtfilt(b, 1, y);
+catch
+    n  = -ord:ord;
+    lp = @(fc) sinc(2*fc/fs .* n) .* (2*fc/fs);
+    h  = (lp(band(2)) - lp(band(1)));
+    h  = h .* hamming(numel(n))';
+    h  = h - mean(h);
+    yf = filtfiltManual(h, y);
+end
+end
+
+function y2 = filtfiltManual(h, x)
+pad = numel(h);
+xp  = [fliplr(x(1:min(pad,end))), x, fliplr(x(max(1,end-pad+1):end))];
+f1  = conv(xp, h, 'same');
+f2  = conv(fliplr(f1), h, 'same');
+y2  = fliplr(f2);
+y2  = y2(pad+1 : pad+numel(x));
 end
