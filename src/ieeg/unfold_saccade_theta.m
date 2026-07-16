@@ -481,6 +481,7 @@ y2  = y2(pad+1 : pad+numel(x));
 end
 
 %% ========================================================================
+function plotResults(R, methods, chanList, tfrChannels, rerpT, tt, freqs, thetaBand, subID, poolTag, nSac, outDir)
 % (a) rERP per target: broadband (top) + theta-filtered (bottom), CMR vs BIP
 cols = struct('CMR',[0 0.45 0.74], 'BIP',[0.85 0.33 0.10]);
 fsRerp = 1/median(diff(rerpT));                 % rERP sampling rate for filtering
