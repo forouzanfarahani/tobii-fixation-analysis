@@ -157,6 +157,9 @@ perMovieN = zeros(1,numel(moviesToPool));
 % within-movie, and the running sums pooled across movies. With ICA gone this
 % single pass produces every method, so there is no second pass.
 nMovies = 0;            % count of movies successfully pooled
+MV = {};                % per-movie TFR payloads (tfrCMR/tfrBIP/sacSamp) for the
+                        % TFR section below. Holds only the TFR rows, NOT the
+                        % full continuous data (that was an ICA-only need).
 for mi = 1:numel(moviesToPool)
     mv = moviesToPool(mi);
     try
@@ -199,6 +202,9 @@ for mi = 1:numel(moviesToPool)
     end
     perMovieN(mi) = L.nSac; nSacTotal = nSacTotal + L.nSac;
     nMovies = nMovies + 1;
+    % keep only the TFR rows + saccade samples for the per-channel TFR section
+    mvKeep = struct('tfrCMR',{L.tfrCMR}, 'tfrBIP',{L.tfrBIP}, 'sacSamp',L.sacSamp);
+    MV{end+1} = mvKeep; %#ok<AGROW>
     fprintf('  movie %d: %d saccades (pool now %d)\n', mv, L.nSac, nSacTotal);
 end
 assert(~isempty(chanList), 'No movies processed successfully.');
