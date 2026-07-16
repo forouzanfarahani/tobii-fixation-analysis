@@ -1,0 +1,96 @@
+function replot_unfold(matPath, outDir)
+%REPLOT_UNFOLD  Redraw rERP + TFR figures from a saved *_unfold_compare.mat.
+%
+%   replot_unfold(matPath, outDir)
+%
+%   Lets you regenerate figures from the saved compute WITHOUT rerunning the
+%   ~10 min GLM+TFR. Reads R / Tfr / Rerp / tt / tfrChannels from the .mat.
+%   The rERP plot is LENGTH-SAFE: it trims the time vector and each channel's
+%   rERP to their common length, so a 1-sample mismatch between Unfold's
+%   times grid and its beta time dimension cannot crash plotting.
+%
+%   matPath : full path to *_unfold_compare.mat
+%   outDir  : where PNGs go (defaults to the .mat's own folder)
+
+S = load(matPath);
+if nargin < 2 || isempty(outDir), outDir = fileparts(matPath); end
+
+R          = S.R;
+Tfr        = S.Tfr;
+Rerp       = S.Rerp;
+tt         = S.tt(:)';
+freqs      = Tfr.freqs(:)';
+thetaBand  = S.thetaBand;
+tfrChannels= S.tfrChannels;
+chanList   = Rerp.channels;
+rerpT      = Rerp.t(:)';
+nSac       = S.nSacTotal;
+methods    = {'CMR','BIP'};
+
+% infer sub/pool tag from filename for titles/output names
+[~, stem] = fileparts(matPath);
+tag = erase(stem, '_unfold_compare');     % e.g. NY961_b2_pooled_w-500to1000
+
+cols = struct('CMR',[0 0.45 0.74], 'BIP',[0.85 0.33 0.10]);
+
+% ---- (a) rERP overlay, length-safe ----
+for t = 1:numel(tfrChannels)
+    ch = tfrChannels{t};
+    kc = find(strcmp(chanList, ch), 1);
+    if isempty(kc), continue; end
+    fh = figure('Color','w','Position',[100 100 700 300]); ax = axes(fh); hold(ax,'on');
+    hLine = gobjects(1,numel(methods)); drew = false(1,numel(methods));
+    for m = 1:numel(methods)
+        nm = methods{m};
+        y = reshape(Rerp.(nm){kc}, 1, []);
+        if isempty(y) || all(y(:)==0), continue; end
+        L = min(numel(rerpT), numel(y));          % common length -> no crash
+        hLine(m) = plot(ax, rerpT(1:L), y(1:L), 'Color', cols.(nm), 'LineWidth', 1.3);
+        drew(m)  = true;
+    end
+    xline(ax,0,'k:'); xlabel(ax,'time from saccade onset (s)'); ylabel(ax,'deconvolved \muV');
+    if any(drew), legend(ax, hLine(drew), methods(drew), 'Location','best'); end
+    box(ax,'on');
+    title(ax, sprintf('%s - %s deconvolved rERP (N=%d)', tag, ch, nSac), 'Interpreter','none');
+    saveFig(fh, fullfile(outDir, sprintf('%s_unfold_rerp_%s.png', tag, safeName(ch))));
+    close(fh);
+end
+
+% ---- (b) TFR power + ITPC per target ----
+for t = 1:numel(tfrChannels)
+    ch = tfrChannels{t};
+    fh = figure('Color','w','Position',[100 100 1100 750]);
+    tl = tiledlayout(fh,2,numel(methods),'Padding','compact','TileSpacing','compact');
+    for m = 1:numel(methods)
+        nm = methods{m};
+        ax = nexttile(tl); imagesc(ax, tt, 1:numel(freqs), Tfr.(nm).pow{t});
+        set(ax,'YDir','normal'); axis(ax,'tight'); title(ax, sprintf('%s - %s power', ch, nm));
+        setFreqTicks(ax, freqs, thetaBand); xline(ax,0,'k:'); colorbar(ax);
+    end
+    for m = 1:numel(methods)
+        nm = methods{m};
+        ax = nexttile(tl); imagesc(ax, tt, 1:numel(freqs), Tfr.(nm).itpc{t});
+        set(ax,'YDir','normal'); axis(ax,'tight'); title(ax, sprintf('%s - %s ITPC', ch, nm));
+        setFreqTicks(ax, freqs, thetaBand); xline(ax,0,'k:'); colorbar(ax);
+    end
+    title(tl, sprintf('%s - %s  (evoked-overlap-corrected, N=%d)', tag, ch, nSac), 'Interpreter','none');
+    saveFig(fh, fullfile(outDir, sprintf('%s_unfold_tfr_%s.png', tag, safeName(ch))));
+    close(fh);
+end
+fprintf('replot done -> %s\n', outDir);
+end
+
+function setFreqTicks(ax, freqs, thetaBand)
+yl = interp1(freqs, 1:numel(freqs), [2 4 8 15 20], 'nearest','extrap');
+set(ax,'YTick',yl,'YTickLabel',{'2','4','8','15','20'}); ylabel(ax,'frequency (Hz)');
+for b = thetaBand
+    yb = interp1(freqs, 1:numel(freqs), b, 'nearest','extrap');
+    yline(ax, yb, '--', 'Color',[.4 .4 .4]);
+end
+xlabel(ax,'time from saccade onset (s)');
+end
+
+function s = safeName(ch), s = strrep(ch,'''','_'); end
+function saveFig(fh,png)
+try, exportgraphics(fh,png,'Resolution',150); catch, print(fh,png,'-dpng'); end
+end
