@@ -203,8 +203,10 @@ for mi = 1:numel(moviesToPool)
     perMovieN(mi) = L.nSac; nSacTotal = nSacTotal + L.nSac;
     nMovies = nMovies + 1;
     % keep only the TFR rows + saccade samples for the per-channel TFR section
-    mvKeep = struct('tfrCMR',{L.tfrCMR}, 'tfrBIP',{L.tfrBIP}, 'sacSamp',L.sacSamp);
-    MV{end+1} = mvKeep; %#ok<AGROW>
+    if isfield(L,'tfrCMR')
+        mvKeep = struct('tfrCMR',{L.tfrCMR}, 'tfrBIP',{L.tfrBIP}, 'sacSamp',L.sacSamp);
+        MV{end+1} = mvKeep; %#ok<AGROW>
+    end
     fprintf('  movie %d: %d saccades (pool now %d)\n', mv, L.nSac, nSacTotal);
 end
 assert(~isempty(chanList), 'No movies processed successfully.');
@@ -506,6 +508,7 @@ chanList = expandShanks(labCMR, shanks);
 
 L = struct(); L.fs=fs; L.win=win; L.tt=tt; L.chanList=chanList; L.nSac=numel(sacSamp);
 L.movieNum = movieNum;
+L.sacSamp = sacSamp;    % needed by the per-channel TFR section (via MV)
 
 % epoch all three methods now -> store SUMS + counts (memory-safe)
 mm = {'CMR',datCMR,labCMR; 'WMREF',datWM,labWM; 'BIP',datBIP,labBIP};
