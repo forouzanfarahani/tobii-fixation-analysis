@@ -131,7 +131,7 @@ end
 taskDir  = fullfile(baseDir, subID, 'tasks', sprintf('%s_FilmFest_Block%d-ECoG', subID, block));
 timesDir = 'D:\Data\eyetracking_data\natus_triggers';
 fixDir   = 'D:\Data\eyetracking_data\sac_fix';
-outDir   = 'D:\Data\eyetracking_data\ica_compare';
+outDir   = 'D:\Data\eyetracking_data\pooled_compare';
 if ~exist(outDir,'dir'), mkdir(outDir); end
 
 %% Discover movies in the block --------------------------------------------
@@ -467,7 +467,7 @@ end
 % older-style saves valid. -v7.3 for headroom if more TFR channels are added.
 saveVars = {'R','chanList','tt','thetaBand','moviesToPool','perMovieN','nSacTotal'};
 if exist('Tfr','var'), saveVars{end+1} = 'Tfr'; end
-save(fullfile(outDir, sprintf('%s_%s_ica_compare.mat', subID, poolTag)), ...
+save(fullfile(outDir, sprintf('%s_%s_pooled_compare.mat', subID, poolTag)), ...
     saveVars{:}, '-v7.3');
 fprintf('Done. Pooled comparison figures in %s\n', outDir);
 
