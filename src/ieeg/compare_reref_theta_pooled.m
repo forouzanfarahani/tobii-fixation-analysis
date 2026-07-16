@@ -75,7 +75,7 @@ baselineWin = [-0.4 -0.1];
 % is closer than isiGate seconds. The old one-sided cull only cleaned the
 % pre-saccade baseline; a saccade at +150 ms leaks into the post-saccade
 % window where the theta lives, so gate both sides.
-isiGate     = 0.2;                 % s; both sides
+isiGate     = 0.3;                 % s; both sides
 
 % diagnostics
 showWaveform      = true;
