@@ -69,6 +69,20 @@ tfrCycles   = 5;                 % keep at 5: comparable to gated pipeline + pri
 baselineWin = [-0.4 -0.1];       % for TFR z-scoring, inside the pre-saccade span
 methods     = {'CMR','BIP'};
 
+% ---- rERP rescue (regularized deconvolution) ---------------------------
+% The raw rERP rings across the whole window (incl. pre-saccade) because
+% saccades form a near-periodic ~250 ms train -> neighbouring design columns
+% are collinear. Two-part fix:
+%   (1) ISI-spline predictor: absorbs systematic timing so the intercept is
+%       cleaner (y ~ 1 + spl(isiPre, isiSplineDf)).
+%   (2) Ridge on the time-expanded design: shrinks the residual high-variance
+%       swings. lambda chosen relative to mean diagonal of X'X so it is
+%       scale-aware; intercept/DC column is NOT penalized.
+useRescue    = true;             % false -> old plain uf_glmfit (unregularized)
+ridgeLambda  = 1.0;              % penalty as a MULTIPLE of mean(diag(XtX)); 0.3-3 sane
+isiSplineDf  = 5;                % spline basis functions on isiPre; [] to disable spline
+thetaFiltBand= [4 8];            % band for the theta-filtered time-domain trace
+
 freqs     = logspace(log10(freqRange(1)), log10(freqRange(2)), nFreq);
 thetaMask = freqs>=thetaBand(1) & freqs<=thetaBand(2);
 % window stamp in the tag so different windows do not overwrite each other's files
@@ -84,7 +98,8 @@ tt = [];  % epoch time vector, set on first movie
 
 for mv = moviesToPool
     L = fitOneMovieUnfold(subID, block, mv, taskDir, timesDir, fixDir, ...
-        methods, ufWin, tfrPad, freqs, thetaMask, tfrCycles, baselineWin, tfrChannels, applyNotch);
+        methods, ufWin, tfrPad, freqs, thetaMask, tfrCycles, baselineWin, tfrChannels, applyNotch, ...
+        useRescue, ridgeLambda, isiSplineDf);
     if isempty(L), continue; end
     nMovies = nMovies + 1;
     if isempty(tt), tt = L.tt; chanList = L.chanList; rerpT = L.rerpT; end
@@ -156,7 +171,8 @@ end
 
 %% ========================================================================
 function L = fitOneMovieUnfold(subID, block, movieNum, taskDir, timesDir, fixDir, ...
-    methods, ufWin, tfrPad, freqs, thetaMask, tfrCycles, baselineWin, tfrChannels, applyNotch)
+    methods, ufWin, tfrPad, freqs, thetaMask, tfrCycles, baselineWin, tfrChannels, applyNotch, ...
+    useRescue, ridgeLambda, isiSplineDf)
 L = [];
 [startSec, endSec] = loadMovieWindow(timesDir, subID, block, movieNum);
 edfPath = fullfile(taskDir, sprintf('%s_FilmFest_Block%d.EDF', subID, block));
@@ -220,17 +236,41 @@ for m = 1:size(MM,1)
     % events: one 'saccade' per sacSamp (latency in samples, 1-based), sorted.
     % Sorting by latency replaces what eeg_checkset('eventconsistency') did.
     ss = sort(sacSamp(:));
+    isiPre = [NaN; diff(ss)] / fs;         % s to previous saccade (NaN for first)
+    isiPre(isnan(isiPre)) = median(isiPre,'omitnan');  % fill 1st-saccade NaN so
+                                           % the spline design has no NaN rows
     ev = struct('latency', num2cell(ss.'), ...
                 'type',    repmat({'saccade'}, 1, numel(ss)), ...
                 'urevent', num2cell(1:numel(ss)));
+    % attach isiPre so an ISI-spline predictor can read it
+    for e = 1:numel(ev), ev(e).isiPre = isiPre(e); end
     EEG.event   = ev;
     EEG.urevent = ev;
 
     % ---- Unfold: design -> time-expand -> fit ----
-    cfgDesign = struct('eventtypes', {{'saccade'}}, 'formula', 'y ~ 1');
+    useSpline = useRescue && ~isempty(isiSplineDf) && isiSplineDf >= 3 ...
+                && sum(~isnan(isiPre)) > 4*isiSplineDf;   % enough events to fit spline
+    if useSpline
+        % y ~ 1 + spl(isiPre, df): intercept is the clean saccade response,
+        % the spline soaks up ISI-driven timing structure.
+        cfgDesign = struct('eventtypes', {{'saccade'}}, ...
+            'formula', sprintf('y ~ 1 + spl(isiPre,%d)', isiSplineDf));
+    else
+        cfgDesign = struct('eventtypes', {{'saccade'}}, 'formula', 'y ~ 1');
+    end
     EEG = uf_designmat(EEG, cfgDesign);
     EEG = uf_timeexpandDesignmat(EEG, struct('timelimits', ufWin));
-    EEG = uf_glmfit(EEG);
+
+    if useRescue
+        % ---- hand-rolled ridge on the time-expanded design ----
+        % Run uf_glmfit FIRST so every field uf_condense expects is present
+        % and correctly shaped (colnames, times, param structure, etc.), then
+        % OVERWRITE only beta_dc with the ridge solution. No glmnet/MEX needed.
+        EEG = uf_glmfit(EEG);
+        EEG = ridgeGlmfit(EEG, ridgeLambda);
+    else
+        EEG = uf_glmfit(EEG);
+    end
     ufr = uf_condense(EEG);               % ufr.beta: chan x time x predictor
     if isempty(L.rerpT), L.rerpT = ufr.times(:)'; end
 
@@ -273,6 +313,53 @@ for m = 1:size(MM,1)
         L.(nm).tfrN(t)   = nn;
     end
 end
+end
+
+%% ========================================================================
+function EEG = ridgeGlmfit(EEG, lambdaMult)
+% Ridge-regularized replacement for uf_glmfit, operating on Unfold's own
+% time-expanded design matrix. Writes EEG.unfold.beta_dc exactly like
+% uf_glmfit so uf_condense downstream is unchanged.
+%
+%   beta_dc = (X'X + lam*P) \ (X'Y)      solved per channel
+%   P       = diag penalty, 1 on all columns EXCEPT intercept/DC columns (0)
+%   lam     = lambdaMult * mean(diag(X'X))   -> scale-aware
+%
+% X'X is (P x P) with P = nPred*nTimeexpand, small (hundreds), so the solve
+% is cheap even though Xdc is a long sparse matrix.
+
+X = EEG.unfold.Xdc;                 % (time x P), sparse
+Y = EEG.data.';                     % (time x chan)
+P = size(X,2);
+
+XtX = X.' * X;                      % (P x P), sparse -> full below
+XtX = full(XtX);
+XtY = X.' * Y;                      % (P x chan)
+
+% penalty diagonal: do not penalize the intercept's time-expanded columns.
+% Unfold marks columns via colnames; the intercept block is the '(Intercept)'
+% predictor. Fall back to "penalize all" if we cannot identify it.
+penalize = true(P,1);
+try
+    cn = EEG.unfold.colnames;                 % 1 x P cellstr of expanded names
+    isInt = contains(lower(cn), 'intercept'); % intercept columns
+    penalize(isInt) = false;
+catch
+    % leave penalize all-true
+end
+
+lam = lambdaMult * mean(diag(XtX));
+A   = XtX + lam * diag(double(penalize));
+% symmetric positive-definite -> Cholesky; fall back to backslash
+[Rc,pchol] = chol(A);
+if pchol == 0
+    beta = Rc \ (Rc.' \ XtY);       % (P x chan)
+else
+    beta = A \ XtY;
+end
+
+EEG.unfold.beta_dc = beta.';        % (chan x P), matches uf_glmfit output
+EEG.unfold.channel = 1:size(Y,2);
 end
 
 %% ========================================================================
@@ -361,30 +448,83 @@ wl = exp(2i*pi*f0*t) .* exp(-t.^2/(2*sigT^2));
 wl = wl / sum(abs(wl));
 end
 
+function yf = thetaFilter(y, fs, band)
+% Zero-phase band-pass for the theta-filtered rERP trace. Uses fir1+filtfilt
+% if the Signal Processing Toolbox is present; else a self-contained
+% windowed-sinc FIR applied forward-and-backward (zero phase).
+y = y(:)';
+ord = round(3 * fs / band(1));          % ~3 cycles of the low edge
+ord = min(ord, floor((numel(y)-1)/3));  % filtfilt needs length > 3*order
+ord = max(ord, 4);
+try
+    b = fir1(ord, band/(fs/2), 'bandpass');
+    yf = filtfilt(b, 1, y);
+catch
+    % manual windowed-sinc band-pass = LP(high) - LP(low), Hamming window
+    n  = -ord:ord;
+    lp = @(fc) sinc(2*fc/fs .* n) .* (2*fc/fs);
+    h  = (lp(band(2)) - lp(band(1)));
+    h  = h .* hamming(numel(n))';
+    h  = h - mean(h);                   % zero DC
+    yf = filtfiltManual(h, y);
+end
+end
+
+function y2 = filtfiltManual(h, x)
+% zero-phase: convolve, reverse, convolve, reverse. Reflect-pad to cut edge.
+pad = numel(h);
+xp  = [fliplr(x(1:min(pad,end))), x, fliplr(x(max(1,end-pad+1):end))];
+f1  = conv(xp, h, 'same');
+f2  = conv(fliplr(f1), h, 'same');
+y2  = fliplr(f2);
+y2  = y2(pad+1 : pad+numel(x));
+end
+
 %% ========================================================================
-function plotResults(R, methods, chanList, tfrChannels, rerpT, tt, freqs, thetaBand, subID, poolTag, nSac, outDir)
-% (a) rERP long-window overlay per target (CMR vs BIP)
+% (a) rERP per target: broadband (top) + theta-filtered (bottom), CMR vs BIP
 cols = struct('CMR',[0 0.45 0.74], 'BIP',[0.85 0.33 0.10]);
+fsRerp = 1/median(diff(rerpT));                 % rERP sampling rate for filtering
 for t = 1:numel(tfrChannels)
     ch = tfrChannels{t};
     kc = find(strcmp(chanList, ch),1);
     if isempty(kc), continue; end
-    fh = figure('Color','w','Position',[100 100 700 300]); ax = axes(fh); hold(ax,'on');
-    hLine = gobjects(1, numel(methods)); drew = false(1, numel(methods));
+    fh = figure('Color','w','Position',[100 100 760 560]);
+    tl = tiledlayout(fh,2,1,'Padding','compact','TileSpacing','compact');
+
+    % --- top: broadband deconvolved rERP ---
+    axB = nexttile(tl); hold(axB,'on');
+    hB = gobjects(1,numel(methods)); drewB = false(1,numel(methods));
     for m = 1:numel(methods)
         nm = methods{m};
-        y = reshape(R.(nm).rerp{kc}, 1, []);             % force row FIRST so shape is settled
-        if isempty(y) || all(y(:)==0), continue; end     % scalar guard (all(...(:)) is scalar)
-        L = min(numel(rerpT), numel(y));                 % common length: Unfold's times grid
-        hLine(m) = plot(ax, rerpT(1:L), y(1:L), 'Color', cols.(nm), 'LineWidth', 1.3);  % and beta can differ by a sample
-        drew(m)  = true;
+        y = reshape(R.(nm).rerp{kc}, 1, []);
+        if isempty(y) || all(y(:)==0), continue; end
+        L = min(numel(rerpT), numel(y));
+        hB(m) = plot(axB, rerpT(1:L), y(1:L), 'Color', cols.(nm), 'LineWidth', 1.3);
+        drewB(m) = true;
     end
-    xline(ax,0,'k:'); xlabel(ax,'time from saccade onset (s)'); ylabel(ax,'deconvolved \muV');
-    if any(drew)
-        legend(ax, hLine(drew), methods(drew), 'Location','best');  % handles<->labels aligned
+    xline(axB,0,'k:'); box(axB,'on');
+    ylabel(axB,'deconvolved \muV'); title(axB,'broadband rERP');
+    if any(drewB), legend(axB, hB(drewB), methods(drewB), 'Location','best'); end
+
+    % --- bottom: theta-filtered (4-8 Hz) rERP, for honest cycle counting ---
+    axT = nexttile(tl); hold(axT,'on');
+    hT = gobjects(1,numel(methods)); drewT = false(1,numel(methods));
+    for m = 1:numel(methods)
+        nm = methods{m};
+        y = reshape(R.(nm).rerp{kc}, 1, []);
+        if isempty(y) || all(y(:)==0), continue; end
+        L = min(numel(rerpT), numel(y));
+        yf = thetaFilter(y(1:L), fsRerp, thetaBand);   % zero-phase bandpass
+        hT(m) = plot(axT, rerpT(1:L), yf, 'Color', cols.(nm), 'LineWidth', 1.4);
+        drewT(m) = true;
     end
-    box(ax,'on');
-    title(ax, sprintf('%s %s - %s deconvolved rERP (N=%d)', subID, poolTag, ch, nSac), 'Interpreter','none');
+    xline(axT,0,'k:'); yline(axT,0,'-','Color',[.7 .7 .7]); box(axT,'on');
+    xlabel(axT,'time from saccade onset (s)');
+    ylabel(axT,sprintf('%g-%g Hz filtered \\muV', thetaBand(1), thetaBand(2)));
+    title(axT,'theta-filtered rERP (count phase-aligned cycles here)');
+    if any(drewT), legend(axT, hT(drewT), methods(drewT), 'Location','best'); end
+
+    title(tl, sprintf('%s %s - %s deconvolved rERP (N=%d)', subID, poolTag, ch, nSac), 'Interpreter','none');
     exportFig(fh, fullfile(outDir, sprintf('%s_%s_unfold_rerp_%s.png', subID, poolTag, safeName(ch))));
     close(fh);
 end
