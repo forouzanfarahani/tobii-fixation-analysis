@@ -27,14 +27,6 @@ rerpT      = Rerp.t(:)';
 nSac       = S.nSacTotal;
 methods    = {'CMR','BIP'};
 
-% baseline window for the dB-normalized power panel: prefer the value saved
-% in cfg (newer runs), fall back to the pipeline default for older .mat files.
-if isfield(S,'cfg') && isfield(S.cfg,'baselineWin') && ~isempty(S.cfg.baselineWin)
-    baselineWin = S.cfg.baselineWin;
-else
-    baselineWin = [-0.4 -0.1];
-end
-
 % infer sub/pool tag from filename for titles/output names
 [~, stem] = fileparts(matPath);
 tag = erase(stem, '_unfold_compare');     % e.g. NY961_b2_pooled_w-500to1000
@@ -85,36 +77,40 @@ for t = 1:numel(tfrChannels)
     close(fh);
 end
 
-% ---- (b) TFR raw power + baseline-normalized power + ITPC per target ----
-% Three rows so a reader can see whether an ITPC blob coincides with a real
-% power increase (guards against the "high ITPC over near-baseline power"
-% artifact). Middle row is dB relative to the pre-saccade baseline window.
-baseMask = tt>=baselineWin(1) & tt<=baselineWin(2);
+% ---- (b) TFR power (parula + diverging) + ITPC per target ----
+% Three rows: baseline z-scored power in parula (row 1), the same z-power on
+% a symmetric diverging scale so the sign of the deviation is obvious
+% (row 2), and ITPC (row 3). Rows 2 and 3 side by side answer whether an
+% ITPC blob sits over a genuine power increase.
 for t = 1:numel(tfrChannels)
     ch = tfrChannels{t};
     fh = figure('Color','w','Position',[100 100 1100 1050]);
     tl = tiledlayout(fh,3,numel(methods),'Padding','compact','TileSpacing','compact');
 
-    % row 1: raw power
+    % row 1: baseline z-scored power (as stored by the pipeline), parula
     for m = 1:numel(methods)
         nm = methods{m};
         ax = nexttile(tl); imagesc(ax, tt, 1:numel(freqs), Tfr.(nm).pow{t});
-        set(ax,'YDir','normal'); axis(ax,'tight'); title(ax, sprintf('%s - %s power (raw)', ch, nm));
+        set(ax,'YDir','normal'); axis(ax,'tight'); title(ax, sprintf('%s - %s power (z vs baseline)', ch, nm));
         setFreqTicks(ax, freqs, thetaBand); xline(ax,0,'k:'); colorbar(ax);
     end
 
-    % row 2: baseline-normalized power (dB re baseline), symmetric diverging scale
+    % row 2: the SAME baseline z-scored power, shown on a symmetric
+    % diverging scale centered at 0. This is the panel that answers the
+    % "high ITPC over low power?" question: red = power above baseline,
+    % blue = below, white = at baseline. Put it next to the ITPC row and
+    % you can read directly whether an ITPC blob sits over a genuine power
+    % increase (red) or over near-baseline power (white/blue).
+    % No log/dB here: the stored data is already z-units and has negatives.
     for m = 1:numel(methods)
         nm = methods{m};
-        P  = Tfr.(nm).pow{t};
-        bl = mean(P(:, baseMask), 2);           % per-freq baseline
-        bl(bl<=0) = eps;
-        Pdb = 10*log10(bsxfun(@rdivide, P, bl));
-        ax = nexttile(tl); imagesc(ax, tt, 1:numel(freqs), Pdb);
+        Pz = Tfr.(nm).pow{t};
+        Pz(~isfinite(Pz)) = 0;
+        ax = nexttile(tl); imagesc(ax, tt, 1:numel(freqs), Pz);
         set(ax,'YDir','normal'); axis(ax,'tight');
-        title(ax, sprintf('%s - %s power (dB re baseline)', ch, nm));
+        title(ax, sprintf('%s - %s power (z, diverging)', ch, nm));
         setFreqTicks(ax, freqs, thetaBand); xline(ax,0,'k:');
-        cmax = max(abs(Pdb(:)));
+        cmax = max(abs(Pz(:)));
         if isfinite(cmax) && cmax>0, setSymClim(ax, cmax); end
         colormap(ax, redblue()); colorbar(ax);
     end
