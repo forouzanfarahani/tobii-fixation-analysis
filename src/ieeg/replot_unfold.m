@@ -95,22 +95,29 @@ for t = 1:numel(tfrChannels)
         setFreqTicks(ax, freqs, thetaBand); xline(ax,0,'k:'); colorbar(ax);
     end
 
-    % row 2: the SAME baseline z-scored power, shown on a symmetric
-    % diverging scale centered at 0. This is the panel that answers the
-    % "high ITPC over low power?" question: red = power above baseline,
-    % blue = below, white = at baseline. Put it next to the ITPC row and
-    % you can read directly whether an ITPC blob sits over a genuine power
-    % increase (red) or over near-baseline power (white/blue).
-    % No log/dB here: the stored data is already z-units and has negatives.
+    % row 2: the SAME baseline z-scored power, on a diverging scale with
+    % WHITE PINNED AT z=0 (baseline). This answers the "high ITPC over low
+    % power?" question: red = above baseline, blue = below, white = at
+    % baseline. Put it beside the ITPC row and read directly whether an
+    % ITPC blob sits over a genuine power increase (red) or near-baseline
+    % power (white/blue).
+    % The color range is capped at a robust percentile of the positive
+    % values, NOT the absolute max. Without this cap the huge 2-3 Hz
+    % induced/next-saccade band (real signal, but NOT phase-locked - it is
+    % power-only, see the flat ITPC there) would set the scale and wash the
+    % theta-band changes to pale. Capping makes the theta band legible.
+    % No log/dB: the stored data is already z-units and can be negative.
     for m = 1:numel(methods)
         nm = methods{m};
         Pz = Tfr.(nm).pow{t};
         Pz(~isfinite(Pz)) = 0;
         ax = nexttile(tl); imagesc(ax, tt, 1:numel(freqs), Pz);
         set(ax,'YDir','normal'); axis(ax,'tight');
-        title(ax, sprintf('%s - %s power (z, diverging)', ch, nm));
+        title(ax, sprintf('%s - %s power (z, 0=baseline)', ch, nm));
         setFreqTicks(ax, freqs, thetaBand); xline(ax,0,'k:');
-        cmax = max(abs(Pz(:)));
+        % robust symmetric range about 0: cap at the 98th percentile of |Pz|
+        cmax = pctlSafe(abs(Pz(:)), 98);
+        if ~isfinite(cmax) || cmax<=0, cmax = max(abs(Pz(:))); end
         if isfinite(cmax) && cmax>0, setSymClim(ax, cmax); end
         colormap(ax, redblue()); colorbar(ax);
     end
@@ -152,6 +159,16 @@ try
 catch
     try, caxis(ax, [-cmax cmax]); catch, end %#ok<CTCH>
 end
+end
+
+function p = pctlSafe(x, q)
+% Percentile without the Statistics Toolbox. q in [0,100].
+x = sort(x(isfinite(x)));
+if isempty(x), p = NaN; return; end
+if isscalar(x), p = x; return; end
+r = (q/100) * (numel(x)-1) + 1;   % 1-based rank, linear interpolation
+lo = floor(r); hi = ceil(r); f = r - lo;
+p = x(lo)*(1-f) + x(hi)*f;
 end
 
 function cmap = redblue(n)
