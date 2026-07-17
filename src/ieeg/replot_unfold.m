@@ -27,6 +27,14 @@ rerpT      = Rerp.t(:)';
 nSac       = S.nSacTotal;
 methods    = {'CMR','BIP'};
 
+% baseline window for the dB-normalized power panel: prefer the value saved
+% in cfg (newer runs), fall back to the pipeline default for older .mat files.
+if isfield(S,'cfg') && isfield(S.cfg,'baselineWin') && ~isempty(S.cfg.baselineWin)
+    baselineWin = S.cfg.baselineWin;
+else
+    baselineWin = [-0.4 -0.1];
+end
+
 % infer sub/pool tag from filename for titles/output names
 [~, stem] = fileparts(matPath);
 tag = erase(stem, '_unfold_compare');     % e.g. NY961_b2_pooled_w-500to1000
@@ -77,23 +85,48 @@ for t = 1:numel(tfrChannels)
     close(fh);
 end
 
-% ---- (b) TFR power + ITPC per target ----
+% ---- (b) TFR raw power + baseline-normalized power + ITPC per target ----
+% Three rows so a reader can see whether an ITPC blob coincides with a real
+% power increase (guards against the "high ITPC over near-baseline power"
+% artifact). Middle row is dB relative to the pre-saccade baseline window.
+baseMask = tt>=baselineWin(1) & tt<=baselineWin(2);
 for t = 1:numel(tfrChannels)
     ch = tfrChannels{t};
-    fh = figure('Color','w','Position',[100 100 1100 750]);
-    tl = tiledlayout(fh,2,numel(methods),'Padding','compact','TileSpacing','compact');
+    fh = figure('Color','w','Position',[100 100 1100 1050]);
+    tl = tiledlayout(fh,3,numel(methods),'Padding','compact','TileSpacing','compact');
+
+    % row 1: raw power
     for m = 1:numel(methods)
         nm = methods{m};
         ax = nexttile(tl); imagesc(ax, tt, 1:numel(freqs), Tfr.(nm).pow{t});
-        set(ax,'YDir','normal'); axis(ax,'tight'); title(ax, sprintf('%s - %s power', ch, nm));
+        set(ax,'YDir','normal'); axis(ax,'tight'); title(ax, sprintf('%s - %s power (raw)', ch, nm));
         setFreqTicks(ax, freqs, thetaBand); xline(ax,0,'k:'); colorbar(ax);
     end
+
+    % row 2: baseline-normalized power (dB re baseline), symmetric diverging scale
+    for m = 1:numel(methods)
+        nm = methods{m};
+        P  = Tfr.(nm).pow{t};
+        bl = mean(P(:, baseMask), 2);           % per-freq baseline
+        bl(bl<=0) = eps;
+        Pdb = 10*log10(bsxfun(@rdivide, P, bl));
+        ax = nexttile(tl); imagesc(ax, tt, 1:numel(freqs), Pdb);
+        set(ax,'YDir','normal'); axis(ax,'tight');
+        title(ax, sprintf('%s - %s power (dB re baseline)', ch, nm));
+        setFreqTicks(ax, freqs, thetaBand); xline(ax,0,'k:');
+        cmax = max(abs(Pdb(:)));
+        if isfinite(cmax) && cmax>0, setSymClim(ax, cmax); end
+        colormap(ax, redblue()); colorbar(ax);
+    end
+
+    % row 3: ITPC
     for m = 1:numel(methods)
         nm = methods{m};
         ax = nexttile(tl); imagesc(ax, tt, 1:numel(freqs), Tfr.(nm).itpc{t});
         set(ax,'YDir','normal'); axis(ax,'tight'); title(ax, sprintf('%s - %s ITPC', ch, nm));
         setFreqTicks(ax, freqs, thetaBand); xline(ax,0,'k:'); colorbar(ax);
     end
+
     title(tl, sprintf('%s - %s  (evoked-overlap-corrected, N=%d)', tag, ch, nSac), 'Interpreter','none');
     saveFig(fh, fullfile(outDir, sprintf('%s_unfold_tfr_%s.png', tag, safeName(ch))));
     close(fh);
@@ -114,6 +147,26 @@ end
 function s = safeName(ch), s = strrep(ch,'''','_'); end
 function saveFig(fh,png)
 try, exportgraphics(fh,png,'Resolution',150); catch, print(fh,png,'-dpng'); end
+end
+
+function setSymClim(ax, cmax)
+% Version-safe symmetric color axis. clim() on R2022a+, caxis() earlier.
+try
+    clim(ax, [-cmax cmax]);
+catch
+    try, caxis(ax, [-cmax cmax]); catch, end %#ok<CTCH>
+end
+end
+
+function cmap = redblue(n)
+% Self-contained diverging blue-white-red colormap (no toolbox needed).
+% Blue = power below baseline, white = at baseline, red = above baseline.
+if nargin < 1 || isempty(n), n = 256; end
+n = max(2, round(n));
+half = floor(n/2);
+top  = [linspace(0,1,half)', linspace(0,1,half)', ones(half,1)];       % blue->white
+bot  = [ones(n-half,1), linspace(1,0,n-half)', linspace(1,0,n-half)']; % white->red
+cmap = [top; bot];
 end
 
 function yf = thetaFilter(y, fs, band)
