@@ -79,9 +79,32 @@ methods     = {'CMR','BIP'};
 %       swings. lambda chosen relative to mean diagonal of X'X so it is
 %       scale-aware; intercept/DC column is NOT penalized.
 useRescue    = true;             % false -> old plain uf_glmfit (unregularized)
-ridgeLambda  = 1.0;              % penalty as a MULTIPLE of mean(diag(XtX)); 0.3-3 sane
+ridgeLambda  = 2.0;              % penalty as a MULTIPLE of mean(diag(XtX)); 0.3-3 sane.
+                                 % Bumped from 1.0 to 2.0 to flatten the residual
+                                 % pre-t=0 broadband drift seen on D2/D3. Theta-
+                                 % filtered traces are insensitive to this (the
+                                 % bandpass already suppresses slow drift).
 isiSplineDf  = 5;                % spline basis functions on isiPre; [] to disable spline
 thetaFiltBand= [4 8];            % band for the theta-filtered time-domain trace
+
+% ---- ClusterFix onset correction --------------------------------------
+% ClusterFix runs its velocity threshold on a smoothed eye trace, so the
+% detected saccade onset lands a few samples EARLIER than the true motion
+% onset. Empirically on this recording the bias is ~3 samples at the EYE
+% TRACKER rate (120 Hz), which is ~25 ms. That is NOT the same as 3
+% samples at the iEEG rate (~1.5 ms at fs=2048). Configure it in eye-
+% tracker samples here and let fitOneMovieUnfold convert to iEEG samples
+% using the eye-tracker rate you set below. Set to 0 to disable.
+%
+% Sign: POSITIVE moves the detected onset LATER in time (fixes the early
+% detection). Negative moves earlier.
+%
+% Why this matters: ITPC is measured at t=0 and the theta-filtered trace's
+% first cycle is counted from t=0. A uniform 25 ms early-detection bias
+% smears the ITPC peak and shifts the burst onset by roughly 1/6 of a
+% theta cycle at 6.5 Hz. Correcting it should TIGHTEN the ITPC peak.
+saccadeOnsetShiftEyeSamples = 3;         % eye-tracker samples to shift onsets by
+eyeTrackerFsHz              = 120;       % ClusterFix input rate (Neon interpolated)
 
 freqs     = logspace(log10(freqRange(1)), log10(freqRange(2)), nFreq);
 thetaMask = freqs>=thetaBand(1) & freqs<=thetaBand(2);
@@ -99,7 +122,7 @@ tt = [];  % epoch time vector, set on first movie
 for mv = moviesToPool
     L = fitOneMovieUnfold(subID, block, mv, taskDir, timesDir, fixDir, ...
         methods, ufWin, tfrPad, freqs, thetaMask, tfrCycles, baselineWin, tfrChannels, applyNotch, ...
-        useRescue, ridgeLambda, isiSplineDf);
+        useRescue, ridgeLambda, isiSplineDf, saccadeOnsetShiftEyeSamples, eyeTrackerFsHz);
     if isempty(L), continue; end
     nMovies = nMovies + 1;
     if isempty(tt), tt = L.tt; chanList = L.chanList; rerpT = L.rerpT; end
@@ -160,8 +183,19 @@ for m = 1:numel(methods)
 end
 Rerp = struct('t', rerpT, 'channels', {chanList});
 for m = 1:numel(methods), Rerp.(methods{m}) = R.(methods{m}).rerp; end
+% Config snapshot so replots and readers can see exactly what was used.
+cfg = struct('ridgeLambda', ridgeLambda, ...
+             'isiSplineDf', isiSplineDf, ...
+             'saccadeOnsetShiftEyeSamples', saccadeOnsetShiftEyeSamples, ...
+             'eyeTrackerFsHz', eyeTrackerFsHz, ...
+             'saccadeOnsetShiftMs', 1000*saccadeOnsetShiftEyeSamples/eyeTrackerFsHz, ...
+             'useRescue', useRescue, ...
+             'tfrCycles', tfrCycles, ...
+             'thetaBand', thetaBand, ...
+             'baselineWin', baselineWin, ...
+             'tfrPad', tfrPad);
 save(fullfile(outDir, sprintf('%s_%s_unfold_compare.mat', subID, poolTag)), ...
-    'R','Tfr','Rerp','chanList','tt','thetaBand','tfrChannels','nSacTotal','ufWin','-v7.3');
+    'R','Tfr','Rerp','chanList','tt','thetaBand','tfrChannels','nSacTotal','ufWin','cfg','-v7.3');
 fprintf('Saved %s_%s_unfold_compare.mat\n', subID, poolTag);
 
 %% ---- figures: rERP (long window) + corrected TFR per target -------------
@@ -172,8 +206,10 @@ end
 %% ========================================================================
 function L = fitOneMovieUnfold(subID, block, movieNum, taskDir, timesDir, fixDir, ...
     methods, ufWin, tfrPad, freqs, thetaMask, tfrCycles, baselineWin, tfrChannels, applyNotch, ...
-    useRescue, ridgeLambda, isiSplineDf)
+    useRescue, ridgeLambda, isiSplineDf, saccadeOnsetShiftEyeSamples, eyeTrackerFsHz)
 L = [];
+if nargin < 19 || isempty(saccadeOnsetShiftEyeSamples), saccadeOnsetShiftEyeSamples = 0; end
+if nargin < 20 || isempty(eyeTrackerFsHz),              eyeTrackerFsHz = 120;           end
 [startSec, endSec] = loadMovieWindow(timesDir, subID, block, movieNum);
 edfPath = fullfile(taskDir, sprintf('%s_FilmFest_Block%d.EDF', subID, block));
 if exist(edfPath,'file')~=2
@@ -191,9 +227,21 @@ Sfx = load(fpath);
 [sacTable, tobiiOnsetUs] = getSaccades(Sfx);
 edfSec  = tobiiToEDF(sacTable.start_tobii_us, startSec, tobiiOnsetUs, fs);
 sacSamp = round((edfSec - D.t(1))*fs) + 1;
+% ClusterFix early-detection correction. Config is in EYE-TRACKER samples;
+% convert to iEEG samples using fs (the iEEG rate) and eyeTrackerFsHz (the
+% ClusterFix input rate). Do this BEFORE the range clip so any saccades
+% near the boundary that would fall outside the trace after shifting are
+% dropped by the clip, keeping downstream slot counts consistent.
+shiftMs        = 1000 * saccadeOnsetShiftEyeSamples / eyeTrackerFsHz;
+shiftIeegSamps = round(saccadeOnsetShiftEyeSamples * (fs / eyeTrackerFsHz));
+if shiftIeegSamps ~= 0
+    sacSamp = sacSamp + shiftIeegSamps;
+end
 sacSamp = sacSamp(sacSamp>=1 & sacSamp<=size(D.data,2));
 sacSamp = sort(sacSamp(:));
 if numel(sacSamp) < 5, warning('movie %d: only %d saccades, skipping', movieNum, numel(sacSamp)); return; end
+fprintf('movie %d: %d saccades (ClusterFix onset shift = %+d eye samp @%g Hz = %+0.2f ms = %+d iEEG samp @%g Hz)\n', ...
+    movieNum, numel(sacSamp), saccadeOnsetShiftEyeSamples, eyeTrackerFsHz, shiftMs, shiftIeegSamps, fs);
 
 % references (deterministic, per movie) -- full montage
 [datCMR, labCMR] = ieeg_reref(D.data, D.labels, 'median');
