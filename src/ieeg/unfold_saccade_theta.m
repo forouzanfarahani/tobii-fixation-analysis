@@ -51,21 +51,31 @@ wmRef       = {'A','A9'; 'A''','A''7'; 'B','B8'; 'B''','B''8'; ...
                'D','D8'; 'E','E7'; 'E''','E''7'; 'AT','AT8'};   %#ok<NASGU> (WMREF not used here)
 tfrChannels = {'B3','B2','B''2','D3','D2','E''2'};
 
-ufWin       = [-0.5 1.0];        % DISPLAY window (what you want to see), s.
-tfrPad      = 0.75;              % s of extra data each side for wavelet support.
+ufWin       = [-0.5 2.0];        % DISPLAY window (what you want to see), s.
+                                 % Extended to +2.0 s to watch the low-freq
+                                 % (1-3 Hz) band develop past the theta reset.
+tfrPad      = 2.5;               % s of extra data each side for wavelet support.
                                  % The TFR is COMPUTED on [ufWin +/- tfrPad] so
                                  % every displayed time point has a full wavelet
                                  % under it, then cropped back to ufWin. This is
                                  % what removes the low-freq corner glow at the
-                                 % edge: a 5-cycle Morlet at 2 Hz needs ~1.25 s of
-                                 % support, so +1.0 s must sit well inside the
-                                 % computed epoch, not at its edge.
+                                 % edge. Sizing rule: an N-cycle Morlet at freq f
+                                 % needs (N/2)/f seconds each side. At the 1 Hz
+                                 % floor with 5 cycles that is 2.5 s, so pad MUST
+                                 % be >= 2.5 s or the 1-2 Hz band is edge-corrupted
+                                 % at the +2.0 s edge. (Was 0.75 when floor was 2 Hz
+                                 % and window ended at +1.0.)
 thetaBand   = [4 8];
-freqRange   = [2 30];
+freqRange   = [1 30];            % floor dropped 2 -> 1 Hz to see how low the
+                                 % post-saccade / next-saccade band extends.
+                                 % Requires the enlarged tfrPad above.
 nFreq       = 40;
 tfrCycles   = 5;                 % keep at 5: comparable to gated pipeline + prior
-                                 % runs. More cycles (7) would smear a ~2-cycle
-                                 % transient in time and worsen edge leakage.
+                                 % runs. NOTE: at 1 Hz a 5-cycle wavelet is 5 s
+                                 % long, so the low band's TIME localization is
+                                 % coarse (~+/-0.5 s). If you need sharper timing
+                                 % on the low band specifically, drop to 3 cycles
+                                 % (trades frequency precision for time precision).
 baselineWin = [-0.4 -0.1];       % for TFR z-scoring, inside the pre-saccade span
 methods     = {'CMR','BIP'};
 
@@ -110,7 +120,7 @@ freqs     = logspace(log10(freqRange(1)), log10(freqRange(2)), nFreq);
 thetaMask = freqs>=thetaBand(1) & freqs<=thetaBand(2);
 % window stamp in the tag so different windows do not overwrite each other's files
 winTag  = sprintf('w%dto%d', round(ufWin(1)*1000), round(ufWin(2)*1000));
-poolTag = sprintf('b2_pooled_%s', winTag);
+poolTag = sprintf('b%d_pooled_%s', block, winTag);
 
 %% ---- PASS 1: per movie, fit GLM, accumulate rERP + corrected TFR --------
 % Accumulators are running sums over movies (rERP) and over trials (TFR),
@@ -216,7 +226,11 @@ if exist(edfPath,'file')~=2
     hits = dir(fullfile(taskDir,'**','*.EDF')); if isempty(hits), return; end
     edfPath = fullfile(hits(1).folder, hits(1).name);
 end
-D  = ieeg_common(edfPath, startSec, endSec, 'PadSec', 1, 'ApplyNotch', applyNotch);
+% Load enough EDF margin that even a saccade near a movie boundary has a
+% full padded TFR epoch of loaded data on both sides. PadSec must cover the
+% largest reach = |ufWin| + tfrPad; tie it to tfrPad so the two never drift.
+padSec = max(1, tfrPad + max(abs(ufWin)) + 0.1);
+D  = ieeg_common(edfPath, startSec, endSec, 'PadSec', padSec, 'ApplyNotch', applyNotch);
 fs = D.fs;
 
 % saccades -> sample indices into D.data (NO ISI gate: keep all)
@@ -649,8 +663,8 @@ end
 end
 
 function setFreqTicks(ax, freqs, thetaBand)
-yl = interp1(freqs, 1:numel(freqs), [2 4 8 15 20], 'nearest','extrap');
-set(ax,'YTick',yl,'YTickLabel',{'2','4','8','15','20'}); ylabel(ax,'frequency (Hz)');
+yl = interp1(freqs, 1:numel(freqs), [1 2 4 8 15 20], 'nearest','extrap');
+set(ax,'YTick',yl,'YTickLabel',{'1','2','4','8','15','20'}); ylabel(ax,'frequency (Hz)');
 for b = thetaBand
     yb = interp1(freqs, 1:numel(freqs), b, 'nearest','extrap');
     yline(ax, yb, '--', 'Color',[.4 .4 .4]);
