@@ -663,8 +663,24 @@ end
 end
 
 function setFreqTicks(ax, freqs, thetaBand)
-yl = interp1(freqs, 1:numel(freqs), [1 2 4 8 15 20], 'nearest','extrap');
-set(ax,'YTick',yl,'YTickLabel',{'1','2','4','8','15','20'}); ylabel(ax,'frequency (Hz)');
+% Frequency ticks that adapt to whatever floor/ceiling this run used.
+% A fixed tick list breaks when a requested tick sits outside the actual
+% freqs range: 'extrap' clamps it to the edge index, producing a repeated
+% (non-increasing) YTick vector, which set() rejects. Fix: keep only ticks
+% inside the range, then drop duplicate indices.
+cand = [1 2 4 8 15 20];
+cand = cand(cand >= min(freqs) & cand <= max(freqs));
+if isempty(cand)
+    ylabel(ax,'frequency (Hz)'); xlabel(ax,'time from saccade onset (s)'); return;
+end
+yl = interp1(freqs, 1:numel(freqs), cand, 'nearest', 'extrap');
+[yl, keep] = unique(yl, 'stable');          % collapse ticks landing on one bin
+cand = cand(keep);
+[yl, ord] = sort(yl);                        % set() requires increasing values
+cand = cand(ord);
+lbl = arrayfun(@(v) num2str(v), cand, 'UniformOutput', false);
+set(ax, 'YTick', yl, 'YTickLabel', lbl);
+ylabel(ax,'frequency (Hz)');
 for b = thetaBand
     yb = interp1(freqs, 1:numel(freqs), b, 'nearest','extrap');
     yline(ax, yb, '--', 'Color',[.4 .4 .4]);
