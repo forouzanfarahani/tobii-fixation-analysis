@@ -138,8 +138,8 @@ fprintf('replot done -> %s\n', outDir);
 end
 
 function setFreqTicks(ax, freqs, thetaBand)
-yl = interp1(freqs, 1:numel(freqs), [2 4 8 15 20], 'nearest','extrap');
-set(ax,'YTick',yl,'YTickLabel',{'2','4','8','15','20'}); ylabel(ax,'frequency (Hz)');
+yl = interp1(freqs, 1:numel(freqs), [1 2 4 8 15 20], 'nearest','extrap');
+set(ax,'YTick',yl,'YTickLabel',{'1','2','4','8','15','20'}); ylabel(ax,'frequency (Hz)');
 for b = thetaBand
     yb = interp1(freqs, 1:numel(freqs), b, 'nearest','extrap');
     yline(ax, yb, '--', 'Color',[.4 .4 .4]);
