@@ -33,7 +33,7 @@ function unfold_saccade_theta(subID, block, moviesToPool)
 %   still errors on a missing eeg_* (Unfold bundles only a partial EEGLAB), add a
 %   passthrough shim eeg_checkset.m on the path: function EEG=eeg_checkset(EEG,~), end
 
-if nargin < 1, subID = 'NY961'; end
+if nargin < 1, subID = 'NY939'; end
 if nargin < 2, block = 2; end
 if nargin < 3, moviesToPool = [1 2 3 4 5]; end
 
@@ -46,15 +46,15 @@ outDir   = 'D:\Data\eyetracking_data\pooled_compare';
 if ~exist(outDir,'dir'), mkdir(outDir); end
 
 applyNotch  = true;
-shanks      = {'A','B','D','E','AT'};       % expandShanks strips primes
+shanks      = {'B','C','F'};       % expandShanks strips primes
 wmRef       = {'A','A9'; 'A''','A''7'; 'B','B8'; 'B''','B''8'; ...
                'D','D8'; 'E','E7'; 'E''','E''7'; 'AT','AT8'};   %#ok<NASGU> (WMREF not used here)
-tfrChannels = {'B3','B2','B''2','D3','D2','E''2'};
+tfrChannels = {'B''1','B''2','C''1', 'C''2','F''2'};
 
-ufWin       = [-0.5 2.0];        % DISPLAY window (what you want to see), s.
+ufWin       = [-0.5 1.0];        % DISPLAY window (what you want to see), s.
                                  % Extended to +2.0 s to watch the low-freq
                                  % (1-3 Hz) band develop past the theta reset.
-tfrPad      = 2.5;               % s of extra data each side for wavelet support.
+tfrPad      = 0.75;               % s of extra data each side for wavelet support.
                                  % The TFR is COMPUTED on [ufWin +/- tfrPad] so
                                  % every displayed time point has a full wavelet
                                  % under it, then cropped back to ufWin. This is
@@ -66,7 +66,7 @@ tfrPad      = 2.5;               % s of extra data each side for wavelet support
                                  % at the +2.0 s edge. (Was 0.75 when floor was 2 Hz
                                  % and window ended at +1.0.)
 thetaBand   = [4 8];
-freqRange   = [1 30];            % floor dropped 2 -> 1 Hz to see how low the
+freqRange   = [2 30];            % floor dropped 2 -> 1 Hz to see how low the
                                  % post-saccade / next-saccade band extends.
                                  % Requires the enlarged tfrPad above.
 nFreq       = 40;
