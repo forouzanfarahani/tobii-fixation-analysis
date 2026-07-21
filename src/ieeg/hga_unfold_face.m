@@ -240,7 +240,11 @@ fprintf('\nTOTAL: %d on-face, %d non-face fixations across %d movie(s)\n', ...
 % Parameter-count sanity check. This is the number that decides whether to
 % trust anything below.
 nBasisApprox = numel(round(ufWin(1)*fs):round(ufWin(2)*fs));
-nPredApprox  = 2 + (isempty(isiSplineDf)*0 + ~isempty(isiSplineDf)*(isiSplineDf-1));
+if isempty(isiSplineDf)
+    nPredApprox = 2;                       % intercept + isFace
+else
+    nPredApprox = 2 + (isiSplineDf - 1);   % plus spline bases
+end
 fprintf(['Design: ~%d predictors x %d time points. Face trials per predictor ' ...
          '= %.1f\n'], nPredApprox, nBasisApprox, nFaceTot/nPredApprox);
 if nFaceTot < 100
