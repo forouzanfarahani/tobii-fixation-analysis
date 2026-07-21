@@ -324,6 +324,16 @@ end
 
 assert(~isempty(R), 'No channel produced a usable TFR.');
 
+%% Save FIRST ---------------------------------------------------------------
+% Deliberately before plotting: a figure bug must never discard the TFR
+% compute, which is the expensive part. (Same reason unfold_saccade_theta
+% reorders its save.)
+stem = sprintf('%s_b%d_m%s_cutfix_theta', subID, block, strjoin(string(movies),'-'));
+save(fullfile(outDir,[stem '.mat']), 'R','channels','anatT','srcLab', ...
+    'referencing','movies','epochWin','tfrPad','tfrCycles','freqs', ...
+    'thetaBand','baselineWin','nFaceTot','nNonTot','itpcP05face','itpcP05non');
+fprintf('Saved -> %s\n', fullfile(outDir,[stem '.mat']));
+
 %% Figure 1: theta time course + cluster test -------------------------------
 nCh = numel(R); nCol = 3; nRow = ceil(nCh/nCol);
 figure('Color','w','Position',[40 40 470*nCol 320*nRow]);
@@ -359,7 +369,6 @@ title(tl, {sprintf('%s b%d movies %s - THETA at first fixation after a cut, %s',
     sprintf('%d-cycle Morlet, tfrPad %.2f s | n_{face}=%d n_{non}=%d', ...
     tfrCycles, tfrPad, nFaceTot, nNonTot)}, 'Interpreter','tex');
 
-stem = sprintf('%s_b%d_m%s_cutfix_theta', subID, block, strjoin(string(movies),'-'));
 png1 = fullfile(outDir, [stem '_timecourse.png']);
 try, exportgraphics(gcf, png1, 'Resolution',150); catch, print(gcf, png1, '-dpng'); end
 
@@ -373,8 +382,13 @@ for i = 1:nCh
     set(ax,'YDir','normal');
     yt = round(linspace(1,numel(r.freqs),6));
     set(ax,'YTick',yt,'YTickLabel',round(r.freqs(yt)));
+    % Colour axis: this MATLAB build rejects the two-argument handle form of
+    % clim/caxis on tiledlayout axes (the same bug documented for
+    % make_deck_figures.m). Make the axes current and call with no handle.
     cmax = max(abs(r.powFace(:) - r.powNon(:)));
-    if cmax > 0, try, clim(ax,[-cmax cmax]); catch, caxis(ax,[-cmax cmax]); end, end
+    if cmax > 0 && isfinite(cmax)
+        setClim(ax, [-cmax cmax]);
+    end
     hold(ax,'on'); xline(ax,0,'k--','LineWidth',1);
     yline(ax, find(r.freqs>=thetaBand(1),1,'first'), 'k:');
     yline(ax, find(r.freqs<=thetaBand(2),1,'last'),  'k:');
@@ -388,12 +402,32 @@ png2 = fullfile(outDir, [stem '_tfr.png']);
 try, exportgraphics(gcf, png2, 'Resolution',150); catch, print(gcf, png2, '-dpng'); end
 
 fprintf('Figures -> %s\n           %s\n', png1, png2);
-save(fullfile(outDir,[stem '.mat']), 'R','channels','anatT','srcLab', ...
-    'referencing','movies','epochWin','tfrPad','tfrCycles','freqs', ...
-    'thetaBand','baselineWin','nFaceTot','nNonTot','itpcP05face','itpcP05non');
-fprintf('Saved -> %s\n', fullfile(outDir,[stem '.mat']));
 
 %% ======================= local functions ================================
+function setClim(ax, lims)
+% Set the colour axis on a tiledlayout axes.
+%
+% Some MATLAB builds reject the two-argument handle form clim(ax,[lo hi]) on
+% axes created by nexttile, raising "Incorrect handle". Both clim and caxis
+% fail the same way, so a try/catch between them does not help. Making the
+% axes current and calling with no handle works on every version tested.
+% The property set is the last resort and needs no toolbox or version check.
+try
+    old = get(0,'CurrentFigure');
+    figure(ancestor(ax,'figure'));
+    axes(ax); %#ok<LAXES>
+    try
+        clim(lims);
+    catch
+        caxis(lims); %#ok<CAXIS>
+    end
+    if ~isempty(old) && isgraphics(old), figure(old); end
+catch
+    % Direct property set: equivalent to clim/caxis, no version dependence.
+    try, set(ax, 'CLim', lims); catch, end
+end
+end
+
 function cf = morletTFR(ep, fs, freqs, nCycles)
 % Complex Morlet convolution. ep: trials x time. Returns trials x freq x time.
 % Convolution is done in the frequency domain on the whole epoch, so the
