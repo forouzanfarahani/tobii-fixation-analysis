@@ -101,25 +101,50 @@ if opt.Verbose
     fprintf('Anatomy table: %d contacts, %d area pair(s)\n', height(C), numel(pairs));
 end
 
+% ---- are percentages stored as fractions (0-1) or percent (0-100)? -------
+% Decide ONCE for the whole table. Doing it per contact is fragile: a file
+% storing real percentages where one contact happens to max below 1 would be
+% silently multiplied by 100.
+allPct = [];
+for r = 1:height(C)
+    for a = 1:numel(pairs)
+        pv = getNum(C.(pairs{a}{1})(r));
+        if isscalar(pv) && ~isnan(pv), allPct(end+1) = pv; end %#ok<AGROW>
+    end
+end
+if isempty(allPct)
+    error('selectContactsByAnatomy:noPct', ...
+        'No parseable percentage values in %s', coordFile);
+end
+pctScale = 1;
+if max(allPct) <= 1.0001
+    pctScale = 100;                      % stored as fractions
+end
+if opt.Verbose && pctScale == 100
+    fprintf('  percentages stored as fractions (max %.3f), scaling by 100\n', max(allPct));
+end
+
 % ---- score every contact ---------------------------------------------
 n = height(C);
 rows = struct('label',{},'group',{},'region',{},'pct',{},'assignment',{});
 for r = 1:n
-    lab = cellstr(string(C.(labCol)(r))); lab = lab{1};
-    if isempty(lab) || strcmpi(lab,'NaN'), continue; end
+    lab = getStr(C.(labCol)(r));
+    if isempty(lab) || strcmpi(lab, 'NaN'), continue; end
 
     % collect all (region, pct) assignments for this contact
     regs = {}; pcts = [];
     for a = 1:numel(pairs)
         pv = getNum(C.(pairs{a}{1})(r));
         rv = getStr(C.(pairs{a}{2})(r));
-        if isnan(pv) || isempty(rv) || strcmpi(rv,'NaN'), continue; end
+        % getNum/getStr are guaranteed scalar/char-row, but guard anyway:
+        % a malformed cell can otherwise make these non-scalar and break ||.
+        if ~isscalar(pv) || isnan(pv), continue; end
+        if isempty(rv) || strcmpi(rv, 'NaN') || strcmpi(rv, ''), continue; end
         regs{end+1} = rv; pcts(end+1) = pv; %#ok<AGROW>
     end
     if isempty(regs), continue; end
 
-    % percentages are stored as fractions in these files; normalize to %
-    if max(pcts) <= 1.0001, pcts = pcts * 100; end
+    pcts = pcts * pctScale;
     [pcts, ord] = sort(pcts, 'descend'); regs = regs(ord);
 
     % human-readable full assignment, for the report table
@@ -224,14 +249,39 @@ end
 
 % =========================================================================
 function v = getNum(x)
-if isnumeric(x), v = double(x); return; end
-if iscell(x), x = x{1}; end
-v = str2double(regexp(char(string(x)), '[0-9.eE+-]+', 'match', 'once'));
+% Always returns a SCALAR double (NaN if unparseable). Table columns arrive
+% as numeric, cell-of-char, or string depending on how readtable typed them,
+% and a cell holding something like '0.48 (52%)' would otherwise parse to a
+% vector and break the scalar logical tests at the call site.
+v = NaN;
+if isempty(x), return; end
+if iscell(x), if isempty(x{1}), return; end, x = x{1}; end
+if isnumeric(x) || islogical(x)
+    x = double(x(:));
+    if isempty(x), return; end
+    v = x(1);
+    return
+end
+s = char(string(x));
+m = regexp(s, '[-+]?\d*\.?\d+([eE][-+]?\d+)?', 'match', 'once');
+if isempty(m), return; end
+v = str2double(m);
+if isempty(v) || numel(v) ~= 1, v = NaN; end
 end
 
 function s = getStr(x)
-if iscell(x), x = x{1}; end
+% Always returns a char ROW vector (possibly empty).
+s = '';
+if isempty(x), return; end
+if iscell(x), if isempty(x{1}), return; end, x = x{1}; end
+if isnumeric(x) || islogical(x)
+    if all(isnan(double(x(:)))), return; end
+    s = strtrim(num2str(x(1)));
+    return
+end
 s = strtrim(char(string(x)));
+if size(s,1) > 1, s = s(1,:); end
+s = reshape(s, 1, []);
 end
 
 function ok = hemiOK(region, hemi)
