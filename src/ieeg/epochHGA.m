@@ -39,6 +39,11 @@ if nargin < 6 || isempty(mode), mode = 'pooled'; end
 bInfo = struct('nA', size(rawA,1), 'nB', size(rawB,1), ...
                'nDroppedA', sum(~okA), 'nDroppedB', sum(~okB), ...
                'mode', lower(mode), 'mu', NaN, 'sd', NaN);
+% Kept-trial masks (logical over idxA/idxB). Callers need these to keep any
+% per-trial metadata (e.g. CV block labels) aligned with the returned epochs,
+% because trials with NaN samples are dropped and the survivors compacted.
+bInfo.okA = okA;
+bInfo.okB = okB;
 
 if isempty(rawA) || isempty(rawB)
     epA = rawA; epB = rawB; return;
