@@ -49,7 +49,7 @@ outDir   = 'D:\Data\eyetracking_data\ieeg_hga_face';
 subID       = 'NY961';
 block       = 2;
 movieNum    = 2;
-referencing = 'median';              % 'monopolar' | 'median' (CMR) | 'bipolar' | 'laplacian'
+referencing = 'bipolar';              % 'monopolar' | 'median' (CMR) | 'bipolar' | 'laplacian'
                                      % CMR is primary per the reference-scheme
                                      % decision in NY961_saccade_theta_HANDOFF.
 applyNotch  = true;
@@ -68,7 +68,7 @@ anatHemi       = 'both';             % 'both' | 'left' | 'right'
 coordFile      = fullfile(baseDir, subID, 'anatomy', 'coordinates.xlsx');
 
 % --- epoching -------------------------------------------------------------
-epochWin    = [-0.3 0.6];         % s around fixation onset (must cover baseWin)
+epochWin    = [-0.5 0.5];         % s around fixation onset (must cover baseWin)
 baseWin     = [-0.3 -0.05];       % s, baseline. Widened from 150 to 250 ms:
                                   % at fs=2048 with filterDur=0.15 the envelope
                                   % is smoothed on a ~150 ms scale, so a 150 ms

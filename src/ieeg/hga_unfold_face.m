@@ -59,7 +59,7 @@ outDir   = 'D:\Data\eyetracking_data\ieeg_hga_unfold_face';
 %% Settings -----------------------------------------------------------------
 subID       = 'NY961';
 block       = 2;
-movies      = 2;                  % vector to pool once more movies are labelled
+movies      = [1 2 3];                  % vector to pool once more movies are labelled
 referencing = 'bipolar';          % the saccade control showed CMR is
                                   % artifact-dominated at t=0 for HGA
 applyNotch  = true;

@@ -46,10 +46,11 @@ outDir   = 'D:\Data\eyetracking_data\pooled_compare';
 if ~exist(outDir,'dir'), mkdir(outDir); end
 
 applyNotch  = true;
-shanks      = {'B','C','F'};       % expandShanks strips primes
-wmRef       = {'A','A9'; 'A''','A''7'; 'B','B8'; 'B''','B''8'; ...
-               'D','D8'; 'E','E7'; 'E''','E''7'; 'AT','AT8'};   %#ok<NASGU> (WMREF not used here)
-tfrChannels = {'B''1','B''2','C''1', 'C''2','F''2'};
+shanks      = {'A','B','C','E','F'};
+tfrChannels = {'B''1','B''2','C''1', ...      % L hippocampus 100%
+               'B3','B4', ...                  % R hippocampus 96/100%
+               'E''1','E''2','E''3', ...       % entorhinal gradient
+               'F''1','F''2','F''3'};          % parahippocampal                    % parahippocampal
 
 ufWin       = [-0.5 1.0];        % DISPLAY window (what you want to see), s.
                                  % Extended to +2.0 s to watch the low-freq

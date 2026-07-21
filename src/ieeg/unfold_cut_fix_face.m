@@ -67,7 +67,7 @@ outDir   = 'D:\Data\eyetracking_data\ieeg_hga_unfold_face';
 %% Settings -----------------------------------------------------------------
 subID       = 'NY961';
 block       = 2;
-movies      = 2;                  % vector to pool once more movies are labelled
+movies      = [1 2 3 4 5];                  % vector to pool once more movies are labelled
 referencing = 'bipolar';          % the saccade control showed CMR is
                                   % artifact-dominated at t=0 for HGA
 applyNotch  = true;
@@ -109,7 +109,7 @@ modelSaccade = false;   % give saccades their own kernel too. OFF by default:
                         % fixed lag (~58 ms), so the two regressors are
                         % strongly collinear and the fit can destabilise.
                         % If turned on, watch the ridge ordering check.
-cutTypes     = {'cut'}; % which cut_type values count as a cut event.
+cutTypes     = {'cut','zoom in','zoom out'}; % which cut_type values count as a cut event.
                         % {} = all. Fades and zooms are not instantaneous,
                         % so 'cut' only is the principled choice.
 

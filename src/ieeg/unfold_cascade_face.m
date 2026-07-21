@@ -63,9 +63,9 @@ cutDir   = 'D:\Data\Scene Cuts';                  % updated_block_<B>_movie_<M>.
 outDir   = 'D:\Data\eyetracking_data\ieeg_hga_unfold_face';
 
 %% Settings -----------------------------------------------------------------
-subID       = 'NY961';
+subID       = 'NY950';
 block       = 2;
-movies      = [1 2 3 4 5];                  % vector to pool once more movies are labelled
+movies      = [1 2 3];                  % vector to pool once more movies are labelled
 referencing = 'bipolar';          % the saccade control showed CMR is
                                   % artifact-dominated at t=0 for HGA
 applyNotch  = true;
@@ -111,7 +111,7 @@ modelSaccade = false;   % kernel for the saccade, t=0 at saccade onset.
 % --- where the face split goes --------------------------------------------
 % Each kernel can carry its own isFace term. Which ones you enable decides
 % what the comparison means.
-splitCutByFace      = true;   % does the CUT response differ by whether the
+splitCutByFace      = false;   % does the CUT response differ by whether the
                               % scene the eyes are about to land on contains
                               % a face? This is answered BEFORE the eyes
                               % arrive, so it is about scene content rather
@@ -132,7 +132,7 @@ minCutToSac  = 0.08;    % s. Saccades sooner than this were programmed before
 maxSacToFix  = 0.20;    % s. Longest saccade-to-fixation gap accepted as that
                         % saccade's landing fixation.
 
-splitCutByScene = true;  % model scene changes and continuity cuts as TWO
+splitCutByScene = false;  % model scene changes and continuity cuts as TWO
                          % separate cut kernels instead of one.
                          %
                          % WHY. A scene change is a bigger perceptual reset
@@ -154,7 +154,7 @@ cutTypes     = {'cut','zoom in','zoom out'};
                         % one kernel assumes a shape they may not share.
                         % Use {'cut'} if you want the clean version.
 
-usePrevIsFace = true;             % add prevIsFace as a predictor.
+usePrevIsFace = false;             % add prevIsFace as a predictor.
                                   %
                                   % WHY. The ISI spline models WHEN the
                                   % previous fixation was, not WHAT it was.
@@ -719,6 +719,13 @@ for mi = 1:numel(MV)
     % fixation) in a SEPARATE field. Using distinct field names per event
     % type keeps the three splits independent: turning one off does not
     % change the others.
+    % Fixation events need the cut/saccade fields too, with NaN, BEFORE any
+    % concatenation: MATLAB requires identical field sets on both sides of
+    % [evs, ce]. Adding them afterwards is the bug this ordering avoids.
+    for e = 1:nEv
+        evs(e).cutFace = NaN; evs(e).sacFace = NaN;
+    end
+
     cutCat = MV(mi).cutCat;
     if splitCutByScene && ~isempty(cutCat)
         isSC = strcmp(cutCat(:)', 'scene change');
@@ -747,11 +754,6 @@ for mi = 1:numel(MV)
         for e = 1:nSac, se(e).sacFace = sacIsF(e); end
         evs = [evs, se];
     end
-    % fixation events need the extra fields too, or struct concat fails
-    for e = 1:nEv
-        evs(e).cutFace = NaN; evs(e).sacFace = NaN;
-    end
-
     [~, ordE] = sort([evs.latency]);
     evs = evs(ordE);
     for e = 1:numel(evs), evs(e).urevent = e; end

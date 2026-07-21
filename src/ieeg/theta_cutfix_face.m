@@ -52,7 +52,7 @@ cutDir   = 'D:\Data\Scene Cuts';
 outDir   = 'D:\Data\eyetracking_data\ieeg_theta_cutfix';
 
 %% Settings -----------------------------------------------------------------
-subID       = 'NY961';
+subID       = 'NY945';
 block       = 2;
 movies      = [1 2 3 4 5];
 referencing = 'bipolar';
@@ -81,7 +81,7 @@ requireSingleSaccade = false;
 % epochWin, so every displayed point has full wavelet support. Without it
 % the low-frequency edges show a spurious "glow" that looks like signal.
 epochWin   = [-0.3 0.6];
-tfrPad     = 0.75;          % s. >= half the widest wavelet support:
+tfrPad     = 1.25;          % s. >= half the widest wavelet support:
                             % 5 cycles at 4 Hz spans ~1.19 s, so 0.60 would
                             % suffice; 0.75 matches unfold_saccade_theta.
 tfrCycles  = 5;
