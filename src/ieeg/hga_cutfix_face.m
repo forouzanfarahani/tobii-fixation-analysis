@@ -205,7 +205,8 @@ for mi = 1:numel(movies)
     end
     nSceneOK = sum(keepC);
 
-    cutT = sort(cutT(keepC));
+    % Keep cutT unfiltered here; the sorted, filtered subset is built below
+    % together with its scene_category so the two stay aligned.
     fprintf('cuts: %d total -> %d after type -> %d after duration -> %d final\n', ...
         nAll, nTypeOK, nDurOK, nSceneOK);
 
@@ -236,22 +237,37 @@ for mi = 1:numel(movies)
     % A fixation qualifies if it starts between minLatency and maxLatency
     % after the cut. Both bounds matter: too early means it was programmed
     % before the cut, too late means it is a mid-scene fixation.
-    selIdx = [];                      % row indices into F
-    latSel = [];
-    for c = 1:numel(cutT)
-        cand = find(keepF & fixT >= cutT(c) + minLatency ...
-                          & fixT <= cutT(c) + maxLatency);
+    %
+    % latPerFix is kept ALIGNED with the fixation rows, not accumulated in
+    % parallel: two nearby cuts can select the same fixation, and dropping
+    % the duplicate from selIdx without dropping its latency would
+    % desynchronize the two lists.
+    latPerFix = nan(height(F),1);     % cut-to-fixation latency, per fixation
+    scatPerFix = repmat({''}, height(F), 1);
+    [cutTsorted, cutOrd] = sort(cutT(keepC));
+    scatKept   = scat(keepC);
+    scatSorted = scatKept(cutOrd);
+
+    for c = 1:numel(cutTsorted)
+        cand = find(keepF & fixT >= cutTsorted(c) + minLatency ...
+                          & fixT <= cutTsorted(c) + maxLatency);
         if isempty(cand), continue; end
         if oneFixPerCut
-            [~, w] = min(fixT(cand) - cutT(c));
+            [~, w] = min(fixT(cand) - cutTsorted(c));
             cand = cand(w);
         end
-        selIdx = [selIdx; cand(:)];   %#ok<AGROW>
-        latSel = [latSel; fixT(cand) - cutT(c)]; %#ok<AGROW>
+        for q = cand(:)'
+            thisLat = fixT(q) - cutTsorted(c);
+            % if already claimed by an earlier cut, keep the SHORTER latency
+            if isnan(latPerFix(q)) || thisLat < latPerFix(q)
+                latPerFix(q)  = thisLat;
+                scatPerFix{q} = scatSorted{c};
+            end
+        end
     end
-    selIdx = unique(selIdx, 'stable');
+    selIdx = find(~isnan(latPerFix));
     fprintf('cuts with a qualifying fixation: %d of %d (median latency %.0f ms)\n', ...
-        numel(selIdx), numel(cutT), 1000*median(latSel));
+        numel(selIdx), numel(cutTsorted), 1000*median(latPerFix(selIdx)));
 
     % ---- to EDF samples ----
     tStartUs     = double(F.start_tobii_us);
@@ -272,6 +288,8 @@ for mi = 1:numel(movies)
 
     MV(end+1) = struct('movieNum',movieNum,'hga',HGA, ...
         'faceIdx',locIdx(faceSel),'nonIdx',locIdx(nonSel), ...
+        'faceLat',latPerFix(faceSel),'nonLat',latPerFix(nonSel), ...
+        'faceScat',{scatPerFix(faceSel)},'nonScat',{scatPerFix(nonSel)}, ...
         'fs',fs,'channels',{channels},'anatT',anatT,'srcLab',{srcLab}, ...
         'keepIdx',keepIdx); %#ok<SAGROW>
 end
@@ -299,6 +317,117 @@ if nFaceTot < 30
     warning(['Only %d on-face trials. This is a preview, not a test. ' ...
              'Loosen the cut filters or pool across subjects.'], nFaceTot);
 end
+
+%% ==========================================================================
+%  CONFOUND CHECK: does cut-to-fixation latency differ by condition?
+%  =========================================================================
+%  WHY THIS MATTERS
+%  Every trial here follows a scene cut, and the amygdala (among other
+%  regions) responds to novelty regardless of content. A pure novelty
+%  response is common to both conditions and should subtract out of the
+%  contrast.
+%
+%  It only subtracts out if it is ALIGNED the same way in both conditions.
+%  These epochs are locked to FIXATION onset, but the novelty response is
+%  locked to the CUT. The offset between them is the cut-to-fixation
+%  latency. If faces draw the eyes faster than non-faces, the cut response
+%  sits at a different position within the epoch in each condition and does
+%  NOT cancel.
+%
+%  A latency difference also predicts exactly the pattern seen in some
+%  panels: a cluster sitting BEFORE t=0, which is where a cut-locked
+%  response would land when you epoch to a fixation that followed it.
+%
+%  HOW TO READ IT
+%    latencies similar        -> the cut response is aligned comparably in
+%                                both conditions; a post-fixation difference
+%                                is more likely to be about the fixation
+%    latencies clearly differ -> the contrast is partly a cut-alignment
+%                                difference. Narrow maxLatency, or match
+%                                trials on latency, before interpreting.
+faceLat = cat(1, MV.faceLat);
+nonLat  = cat(1, MV.nonLat);
+faceLat = faceLat(isfinite(faceLat));
+nonLat  = nonLat(isfinite(nonLat));
+
+pct = @(x,p) interp1(linspace(0,100,numel(x)), sort(x(:))', p, 'linear', 'extrap');
+fprintf('\n========== CUT-TO-FIXATION LATENCY BY CONDITION ==========\n');
+fprintf('%-10s %5s %8s %8s %8s %8s\n', 'cond','n','median','mean','p25','p75');
+fprintf('%-10s %5d %8.0f %8.0f %8.0f %8.0f\n', 'on-face', numel(faceLat), ...
+    1000*median(faceLat), 1000*mean(faceLat), ...
+    1000*pct(faceLat,25), 1000*pct(faceLat,75));
+fprintf('%-10s %5d %8.0f %8.0f %8.0f %8.0f\n', 'non-face', numel(nonLat), ...
+    1000*median(nonLat), 1000*mean(nonLat), ...
+    1000*pct(nonLat,25), 1000*pct(nonLat,75));
+dMed = 1000*(median(faceLat) - median(nonLat));
+fprintf('  median difference: %+.0f ms (face minus non-face)\n', dMed);
+
+% Rank-sum where available; fall back to a permutation test on the median
+% difference so the check works without the Statistics Toolbox.
+pLat = NaN;
+if exist('ranksum','file') == 2
+    try, pLat = ranksum(faceLat, nonLat); catch, end
+end
+if isnan(pLat)
+    allL = [faceLat; nonLat]; nA = numel(faceLat);
+    obs = abs(median(faceLat) - median(nonLat));
+    nullD = zeros(5000,1);
+    for b = 1:5000
+        p = randperm(numel(allL));
+        nullD(b) = abs(median(allL(p(1:nA))) - median(allL(p(nA+1:end))));
+    end
+    pLat = (sum(nullD >= obs) + 1) / 5001;
+    fprintf('  permutation p = %.3f (5000 shuffles)\n', pLat);
+else
+    fprintf('  rank-sum p = %.3f\n', pLat);
+end
+
+if pLat < 0.05
+    warning(['Cut-to-fixation latency DIFFERS by condition (p=%.3f, %+.0f ms). ' ...
+             'The cut-evoked response is aligned differently in the two ' ...
+             'conditions and will not fully cancel. Treat the contrast with ' ...
+             'caution, especially any cluster near or before t=0.'], pLat, dMed);
+else
+    fprintf(['  No clear latency difference. The cut response should be\n' ...
+             '  comparably aligned in both conditions.\n']);
+    fprintf(['  CAUTION: at n~50 per condition this test detects shifts of\n' ...
+             '  roughly 60 ms and up. A smaller but real offset would pass\n' ...
+             '  unnoticed, so this is reassurance, not proof.\n']);
+end
+
+% Scene category balance: a scene change is a bigger novelty event than a
+% continuity cut, so an imbalance is a second route to a novelty confound.
+fsc = cat(1, MV.faceScat); nsc = cat(1, MV.nonScat);
+cats = unique([fsc; nsc]); cats = cats(~cellfun(@isempty, cats));
+if numel(cats) > 1
+    fprintf('\n  scene_category balance:\n');
+    for k = 1:numel(cats)
+        fF = mean(strcmp(fsc, cats{k})); fN = mean(strcmp(nsc, cats{k}));
+        fprintf('    %-18s face %.0f%%  non-face %.0f%%\n', cats{k}, 100*fF, 100*fN);
+    end
+    fprintf(['    An imbalance here means the conditions differ in how big a\n' ...
+             '    novelty event preceded them, independent of face content.\n']);
+end
+fprintf('==========================================================\n');
+
+% Latency distributions, so a difference in SHAPE is visible even when the
+% medians match.
+figure('Color','w','Position',[100 100 560 340]);
+edges = linspace(minLatency, maxLatency, 16);
+histogram(faceLat, edges, 'FaceColor',[0.80 0.20 0.20], 'FaceAlpha',0.45, ...
+    'Normalization','probability'); hold on
+histogram(nonLat, edges, 'FaceColor',[0.20 0.40 0.75], 'FaceAlpha',0.45, ...
+    'Normalization','probability');
+xline(median(faceLat), '-', 'Color',[0.80 0.20 0.20], 'LineWidth',1.5);
+xline(median(nonLat),  '-', 'Color',[0.20 0.40 0.75], 'LineWidth',1.5);
+legend({'on-face','non-face'}, 'Location','best');
+xlabel('cut-to-fixation latency (s)'); ylabel('proportion of trials');
+title(sprintf('%s b%d - cut-to-fixation latency (p=%.3f)', subID, block, pLat));
+grid on
+latPng = fullfile(outDir, sprintf('%s_b%d_m%s_cutfix_latency.png', ...
+    subID, block, strjoin(string(movies),'-')));
+try, exportgraphics(gcf, latPng, 'Resolution',150); catch, print(gcf, latPng, '-dpng'); end
+fprintf('Latency figure -> %s\n', latPng);
 
 %% Epoch window -------------------------------------------------------------
 win = round(epochWin(1)*fs) : round(epochWin(2)*fs);
@@ -395,6 +524,7 @@ try, exportgraphics(gcf, png, 'Resolution',150); catch, print(gcf, png, '-dpng')
 fprintf('Figure -> %s\n', png);
 
 save(fullfile(outDir, [stem '.mat']), 'results','funnel','channels','anatT', ...
+    'faceLat','nonLat','pLat','fsc','nsc', ...
     'srcLab','referencing','movies','cutTypes','sceneCatOnly','minShotDur', ...
     'minLatency','maxLatency','oneFixPerCut','epochWin','baseWin', ...
     'hgaFreqs','filterDur','bandNorm','ambiguousMode','nFaceTot','nNonTot');
