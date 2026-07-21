@@ -52,7 +52,8 @@ else
 end
 timesDir = 'D:\Data\eyetracking_data\natus_triggers';
 faceDir  = 'D:\Data\eyetracking_data\face_fix';
-cutDir   = 'D:\Data\eyetracking_data\scene_cuts';   % updated_block_<B>_movie_<M>.csv
+fixDir   = 'D:\Data\eyetracking_data\sac_fix';      % _fix.mat, has saccades
+cutDir   = 'D:\Data\Scene Cuts';   % updated_block_<B>_movie_<M>.csv
 outDir   = 'D:\Data\eyetracking_data\ieeg_hga_cutfix';
 
 %% Settings -----------------------------------------------------------------
@@ -88,20 +89,33 @@ minShotDur    = 1.0;              % s. A shot shorter than this may end before
 dropFirstShot = true;             % start_time == 0 is the movie onset, not a
                                   % cut. Exclude it.
 
-% --- FIXATION SELECTION RELATIVE TO THE CUT -------------------------------
-minLatency  = 0.10;   % s. A fixation starting sooner than this was programmed
-                      % BEFORE the cut, so the eyes landed there for reasons
-                      % unrelated to the new scene.
-maxLatency  = 1.00;   % s. Later than this and the "first fixation after the
-                      % cut" is really a mid-scene fixation.
-                      %
-                      % KEEP maxLatency <= minShotDur. Otherwise two nearby
-                      % cuts can have overlapping search windows and pick the
-                      % same fixation. unique() catches the duplicate, but the
-                      % trial then belongs ambiguously to two cuts. With
-                      % minShotDur=1.0 and maxLatency=1.0 the windows at most
-                      % touch.
-oneFixPerCut = true;  % keep only the first qualifying fixation per cut
+% --- CUT -> SACCADE -> FIXATION -------------------------------------------
+% The event of interest is the fixation the eyes make IN RESPONSE to the cut,
+% so the chain is followed explicitly rather than assumed:
+%   1. find the first saccade starting minSacLatency..maxSacLatency after the cut
+%   2. take the fixation that saccade lands in
+%   3. that fixation is the trial
+%
+% Selecting "the first fixation in a window after the cut" (the earlier
+% approach) does not guarantee a saccade happened in between, nor that only
+% one did. A fixation reached by two saccades is not a first encounter with
+% the new scene.
+minSacLatency = 0.08;   % s. Saccades starting sooner than this were
+                        % programmed BEFORE the cut. 80 ms is below typical
+                        % visually-driven saccade latency (150-250 ms) but
+                        % above express-saccade range, so it is a permissive
+                        % floor rather than a strong assumption.
+maxSacLatency = 1.00;   % s. Later than this and the saccade is unlikely to
+                        % be a response to the cut.
+maxSacToFix   = 0.20;   % s. Maximum gap from saccade onset to the fixation
+                        % it lands in. A saccade plus its landing fixation
+                        % should be tens of ms apart; a longer gap means the
+                        % pairing is wrong (blink, dropped fixation).
+requireSingleSaccade = false;  % true = keep only trials where exactly ONE
+                        % saccade occurred between the cut and the fixation.
+                        % Stricter (a genuine first look) but costs trials.
+                        % The multi-saccade count is reported either way, so
+                        % run with false first to see the cost.
 
 % --- epoching -------------------------------------------------------------
 epochWin    = [-0.3 0.6];
@@ -129,9 +143,9 @@ clusterAlpha = 0.05;
 minTrials    = 10;
 
 if ~exist(outDir,'dir'), mkdir(outDir); end
-assert(maxLatency <= minShotDur, ...
-    ['maxLatency (%.2f s) must be <= minShotDur (%.2f s), or two nearby ' ...
-     'cuts can compete for the same fixation.'], maxLatency, minShotDur);
+assert(maxSacLatency <= minShotDur, ...
+    ['maxSacLatency (%.2f s) must be <= minShotDur (%.2f s), or two nearby ' ...
+     'cuts can compete for the same saccade.'], maxSacLatency, minShotDur);
 taskDir   = fullfile(baseDir, subID, 'tasks', sprintf('%s_FilmFest_Block%d-ECoG', subID, block));
 coordFile = fullfile(baseDir, subID, 'anatomy', 'coordinates.xlsx');
 
@@ -140,7 +154,8 @@ coordFile = fullfile(baseDir, subID, 'anatomy', 'coordinates.xlsx');
 %  =========================================================================
 FACE = []; NONF = [];        % pooled epochs, filled per channel later
 MV   = struct('movieNum',{},'hga',{},'faceIdx',{},'nonIdx',{}, ...
-              'faceLat',{},'nonLat',{},'faceScat',{},'nonScat',{}, ...
+              'faceLat',{},'nonLat',{},'faceSacLat',{},'nonSacLat',{}, ...
+              'faceNSac',{},'nonNSac',{},'faceScat',{},'nonScat',{}, ...
               'fs',{},'channels',{},'anatT',{},'srcLab',{},'keepIdx',{});
 funnel = struct('movie',{},'allCuts',{},'typeOK',{},'durOK',{},'sceneOK',{}, ...
                 'withFix',{},'nFace',{},'nNon',{});
@@ -211,7 +226,7 @@ for mi = 1:numel(movies)
     fprintf('cuts: %d total -> %d after type -> %d after duration -> %d final\n', ...
         nAll, nTypeOK, nDurOK, nSceneOK);
 
-    % ---- fixations ----
+    % ---- fixation events from _face.csv ----
     faceStem = sprintf('%s_movie_block_%d_movie_%d', subID, block, movieNum);
     facePath = fullfile(faceDir, [faceStem '_face.csv']);
     assert(exist(facePath,'file')==2, 'face file not found: %s', facePath);
@@ -232,43 +247,82 @@ for mi = 1:numel(movies)
 
     % onset_s is seconds from movie onset, the SAME clock as the cut file's
     % start_time. Verified: cut files span 0 to the movie duration.
-    fixT = double(F.onset_s);
+    fixT     = double(F.onset_s);
+    fixUs    = double(F.start_tobii_us);
 
-    % ---- match each cut to its first qualifying fixation ----
-    % A fixation qualifies if it starts between minLatency and maxLatency
-    % after the cut. Both bounds matter: too early means it was programmed
-    % before the cut, too late means it is a mid-scene fixation.
-    %
-    % latPerFix is kept ALIGNED with the fixation rows, not accumulated in
-    % parallel: two nearby cuts can select the same fixation, and dropping
-    % the duplicate from selIdx without dropping its latency would
-    % desynchronize the two lists.
-    latPerFix = nan(height(F),1);     % cut-to-fixation latency, per fixation
-    scatPerFix = repmat({''}, height(F), 1);
+    % ---- saccades from _fix.mat, on the same movie clock -----------------
+    % The event of interest is the fixation the eyes make IN RESPONSE to the
+    % cut. That means: cut -> saccade -> fixation. Selecting the first
+    % fixation in a time window after the cut does not guarantee a saccade
+    % happened in between, nor that only one did.
+    fixFile = fullfile(fixDir, [faceStem '_fix.mat']);
+    assert(exist(fixFile,'file')==2, '_fix.mat not found: %s', fixFile);
+    Sfx = load(fixFile);
+    assert(isfield(Sfx,'events'), 'no events table in %s', fixFile);
+    EV   = Sfx.events;
+    evTy = string(EV.type);
+    sacUs = double(EV.start_tobii_us(evTy == "saccade"));
+    sacUs = sort(sacUs);
+
+    % Same Tobii-to-movie-seconds mapping the fixations use, derived from
+    % the face table so both event streams sit on one clock.
+    us2movie = @(u) (u - median(fixUs - fixT*1e6)) / 1e6;
+    sacT = us2movie(sacUs);
+
+    % ---- cut -> saccade -> fixation --------------------------------------
+    latPerFix   = nan(height(F),1);   % cut-to-FIXATION latency
+    sacLatPerFix= nan(height(F),1);   % cut-to-SACCADE latency
+    nSacPerFix  = nan(height(F),1);   % saccades between cut and that fixation
+    scatPerFix  = repmat({''}, height(F), 1);
     [cutTsorted, cutOrd] = sort(cutT(keepC));
     scatKept   = scat(keepC);
     scatSorted = scatKept(cutOrd);
 
+    nNoSac = 0; nNoFix = 0; nMultiSac = 0;
     for c = 1:numel(cutTsorted)
-        cand = find(keepF & fixT >= cutTsorted(c) + minLatency ...
-                          & fixT <= cutTsorted(c) + maxLatency);
-        if isempty(cand), continue; end
-        if oneFixPerCut
-            [~, w] = min(fixT(cand) - cutTsorted(c));
-            cand = cand(w);
-        end
-        for q = cand(:)'
-            thisLat = fixT(q) - cutTsorted(c);
-            % if already claimed by an earlier cut, keep the SHORTER latency
-            if isnan(latPerFix(q)) || thisLat < latPerFix(q)
-                latPerFix(q)  = thisLat;
-                scatPerFix{q} = scatSorted{c};
-            end
+        ct = cutTsorted(c);
+
+        % 1) first saccade starting at least minSacLatency after the cut.
+        %    The floor excludes saccades already programmed before the cut.
+        s = find(sacT >= ct + minSacLatency & sacT <= ct + maxSacLatency, 1, 'first');
+        if isempty(s), nNoSac = nNoSac + 1; continue; end
+        st = sacT(s);
+
+        % 2) first fixation starting after that saccade.
+        q = find(keepF & fixT > st, 1, 'first');
+        if isempty(q), nNoFix = nNoFix + 1; continue; end
+
+        % Guard: the fixation must follow this saccade closely. A long gap
+        % means the pairing is wrong (a blink, a dropped fixation, or the
+        % saccade belongs to a different sequence).
+        if fixT(q) - st > maxSacToFix, nNoFix = nNoFix + 1; continue; end
+
+        % Guard: no OTHER saccade may intervene between this saccade and the
+        % fixation, or the fixation is not the landing point of this saccade.
+        if any(sacT > st & sacT < fixT(q)), nNoFix = nNoFix + 1; continue; end
+
+        % how many saccades occurred between the cut and this fixation
+        nS = sum(sacT >= ct & sacT < fixT(q));
+        if nS > 1, nMultiSac = nMultiSac + 1; end
+        if requireSingleSaccade && nS > 1, continue; end
+
+        thisLat = fixT(q) - ct;
+        if isnan(latPerFix(q)) || thisLat < latPerFix(q)
+            latPerFix(q)    = thisLat;
+            sacLatPerFix(q) = st - ct;
+            nSacPerFix(q)   = nS;
+            scatPerFix{q}   = scatSorted{c};
         end
     end
     selIdx = find(~isnan(latPerFix));
-    fprintf('cuts with a qualifying fixation: %d of %d (median latency %.0f ms)\n', ...
-        numel(selIdx), numel(cutTsorted), 1000*median(latPerFix(selIdx)));
+    fprintf(['cuts -> saccade -> fixation: %d of %d cuts used\n' ...
+             '  (no saccade in window: %d, no valid following fixation: %d, ' ...
+             'multi-saccade: %d)\n'], ...
+        numel(selIdx), numel(cutTsorted), nNoSac, nNoFix, nMultiSac);
+    fprintf('  median cut->saccade %.0f ms, saccade->fixation %.0f ms, cut->fixation %.0f ms\n', ...
+        1000*median(sacLatPerFix(selIdx)), ...
+        1000*median(latPerFix(selIdx) - sacLatPerFix(selIdx)), ...
+        1000*median(latPerFix(selIdx)));
 
     % ---- to EDF samples ----
     tStartUs     = double(F.start_tobii_us);
@@ -290,6 +344,8 @@ for mi = 1:numel(movies)
     MV(end+1) = struct('movieNum',movieNum,'hga',HGA, ...
         'faceIdx',locIdx(faceSel),'nonIdx',locIdx(nonSel), ...
         'faceLat',latPerFix(faceSel),'nonLat',latPerFix(nonSel), ...
+        'faceSacLat',sacLatPerFix(faceSel),'nonSacLat',sacLatPerFix(nonSel), ...
+        'faceNSac',nSacPerFix(faceSel),'nonNSac',nSacPerFix(nonSel), ...
         'faceScat',{scatPerFix(faceSel)},'nonScat',{scatPerFix(nonSel)}, ...
         'fs',fs,'channels',{channels},'anatT',anatT,'srcLab',{srcLab}, ...
         'keepIdx',keepIdx); %#ok<SAGROW>
@@ -344,15 +400,33 @@ end
 %                                both conditions; a post-fixation difference
 %                                is more likely to be about the fixation
 %    latencies clearly differ -> the contrast is partly a cut-alignment
-%                                difference. Narrow maxLatency, or match
+%                                difference. Narrow maxSacLatency, or match
 %                                trials on latency, before interpreting.
 faceLat = cat(1, MV.faceLat);
 nonLat  = cat(1, MV.nonLat);
+faceSacLat = cat(1, MV.faceSacLat);
+nonSacLat  = cat(1, MV.nonSacLat);
+faceNSac   = cat(1, MV.faceNSac);
+nonNSac    = cat(1, MV.nonNSac);
 faceLat = faceLat(isfinite(faceLat));
 nonLat  = nonLat(isfinite(nonLat));
 
 pct = @(x,p) interp1(linspace(0,100,numel(x)), sort(x(:))', p, 'linear', 'extrap');
-fprintf('\n========== CUT-TO-FIXATION LATENCY BY CONDITION ==========\n');
+fprintf('\n========== CUT -> SACCADE -> FIXATION TIMING ==========\n');
+fprintf('%-22s %8s %8s\n', 'interval', 'face', 'non-face');
+fprintf('%-22s %8.0f %8.0f   ms\n', 'cut -> saccade', ...
+    1000*median(faceSacLat,'omitnan'), 1000*median(nonSacLat,'omitnan'));
+fprintf('%-22s %8.0f %8.0f   ms\n', 'saccade -> fixation', ...
+    1000*median(faceLat - faceSacLat,'omitnan'), ...
+    1000*median(nonLat  - nonSacLat,'omitnan'));
+fprintf('%-22s %8.0f %8.0f   ms\n', 'cut -> fixation', ...
+    1000*median(faceLat), 1000*median(nonLat));
+fprintf('%-22s %8.1f %8.1f\n', 'saccades cut->fix', ...
+    median(faceNSac,'omitnan'), median(nonNSac,'omitnan'));
+fprintf('%-22s %7.0f%% %7.0f%%\n', 'single-saccade trials', ...
+    100*mean(faceNSac == 1), 100*mean(nonNSac == 1));
+
+fprintf('\n---- cut-to-fixation latency, the alignment confound ----\n');
 fprintf('%-10s %5s %8s %8s %8s %8s\n', 'cond','n','median','mean','p25','p75');
 fprintf('%-10s %5d %8.0f %8.0f %8.0f %8.0f\n', 'on-face', numel(faceLat), ...
     1000*median(faceLat), 1000*mean(faceLat), ...
@@ -414,7 +488,7 @@ fprintf('==========================================================\n');
 % Latency distributions, so a difference in SHAPE is visible even when the
 % medians match.
 figure('Color','w','Position',[100 100 560 340]);
-edges = linspace(minLatency, maxLatency, 16);
+edges = linspace(0, max([faceLat; nonLat]), 16);
 histogram(faceLat, edges, 'FaceColor',[0.80 0.20 0.20], 'FaceAlpha',0.45, ...
     'Normalization','probability'); hold on
 histogram(nonLat, edges, 'FaceColor',[0.20 0.40 0.75], 'FaceAlpha',0.45, ...
@@ -514,9 +588,9 @@ xlabel(tl, 'time from fixation onset (s)');
 ylabel(tl, 'HGA (z, pooled baseline)');
 title(tl, {sprintf('%s b%d movies %s - FIRST FIXATION AFTER A CUT, %s', ...
         subID, block, mat2str(movies), referencing), ...
-        sprintf('cuts: %s | shot>=%.1fs | latency %.0f-%.0f ms | n_{face}=%d n_{non}=%d', ...
+        sprintf('cuts: %s | shot>=%.1fs | sac %.0f-%.0f ms after cut | n_{face}=%d n_{non}=%d', ...
         ternaryStr(isempty(cutTypes),'all',strjoin(cutTypes,',')), minShotDur, ...
-        1000*minLatency, 1000*maxLatency, nFaceTot, nNonTot)}, ...
+        1000*minSacLatency, 1000*maxSacLatency, nFaceTot, nNonTot)}, ...
     'Interpreter','tex');
 
 stem = sprintf('%s_b%d_m%s_cutfix_face', subID, block, strjoin(string(movies),'-'));
@@ -527,7 +601,8 @@ fprintf('Figure -> %s\n', png);
 save(fullfile(outDir, [stem '.mat']), 'results','funnel','channels','anatT', ...
     'faceLat','nonLat','pLat','fsc','nsc', ...
     'srcLab','referencing','movies','cutTypes','sceneCatOnly','minShotDur', ...
-    'minLatency','maxLatency','oneFixPerCut','epochWin','baseWin', ...
+    'minSacLatency','maxSacLatency','maxSacToFix','requireSingleSaccade', ...
+    'faceSacLat','nonSacLat','faceNSac','nonNSac','epochWin','baseWin', ...
     'hgaFreqs','filterDur','bandNorm','ambiguousMode','nFaceTot','nNonTot');
 fprintf('Saved -> %s\n', fullfile(outDir, [stem '.mat']));
 
