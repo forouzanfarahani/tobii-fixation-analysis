@@ -12,7 +12,14 @@
 %  signal, so overlap from any number of neighbours is separated rather than
 %  approximated. Design:
 %
-%      y ~ 1 + isFace + spl(isiPre, df)
+%      y ~ 1 + isFace + prevIsFace + spl(isiPre, df)
+%
+%  isFace     : the face-minus-nonface response, overlap removed
+%  prevIsFace : whether the PRECEDING fixation was on a face. Face fixations
+%               cluster in time, so without this term the previous fixation's
+%               response leaks into the current estimate. Toggle with
+%               usePrevIsFace.
+%  spl(isiPre): absorbs timing structure in the fixation train
 %
 %  The isFace term is the face-minus-nonface response with overlap removed.
 %  The ISI spline absorbs the timing structure that drives the confound.
@@ -85,6 +92,37 @@ isiSplineDf  = 4;                 % Unfold requires df >= 4 (its default_spline
                                   % waveform barely changes, the spline is not
                                   % doing much and the simpler fit is better.
 
+usePrevIsFace = true;             % add prevIsFace as a predictor.
+                                  %
+                                  % WHY. The ISI spline models WHEN the
+                                  % previous fixation was, not WHAT it was.
+                                  % Face fixations cluster in time
+                                  % (P(face|prev face) = 0.51 vs
+                                  % P(face|prev non-face) = 0.14 on movie 2),
+                                  % so the preceding event is more often also
+                                  % a face and its response leaks into the
+                                  % current estimate. That is the most likely
+                                  % source of the structure that remains
+                                  % BEFORE t=0 in the deconvolved betas, which
+                                  % should be flat if overlap were fully
+                                  % handled.
+                                  %
+                                  % WHAT THIS IS NOT. Adding prevIsFace as a
+                                  % main effect assumes the previous
+                                  % fixation's contribution is additive and
+                                  % time-locked to the CURRENT fixation. The
+                                  % stricter approach models the previous
+                                  % fixation as its own event type with its
+                                  % own kernel. This is the cheap version and
+                                  % a direct test of the carry-over
+                                  % hypothesis, not a full solution.
+                                  %
+                                  % HOW TO READ IT. If the pre-t=0 structure
+                                  % flattens when this is on, carry-over was
+                                  % the cause. If it does not, look elsewhere
+                                  % (fixation onset timing, or something
+                                  % genuinely anticipatory).
+
 % --- HGA ------------------------------------------------------------------
 hgaFreqs    = 70:10:150;
 filterDur   = 0.15;
@@ -95,6 +133,9 @@ ambiguousMode  = 'face';
 requireInMovie = true;
 fixationOnsetShiftEyeSamples = 3;     % ClusterFix early-detection correction
 eyeTrackerFsHz               = 120;
+maxPrevGapSec  = 1.0;             % gap beyond which the previous fixation is
+                                  % treated as absent for prevIsFace (blink or
+                                  % tracking loss, nothing recent to carry over)
 
 % --- bootstrap for the CI -------------------------------------------------
 % Unfold gives point estimates. To show honest uncertainty at this N, refit
@@ -204,6 +245,18 @@ for mi = 1:numel(movies)
     onsetTobiiUs = median(tStartUs - F.onset_s*1e6);
     edfSec = tobiiToEDF(tStartUs, startSec, onsetTobiiUs, fs);
 
+    % PREVIOUS fixation's label, computed on the FULL sorted list BEFORE any
+    % filtering. Taking it after filtering would give the previous SURVIVING
+    % fixation, which can be several fixations back; the brain responded to
+    % whatever actually preceded, whether or not we analyze that trial.
+    prevIsFace = [false; onFace(1:end-1)];
+    prevGapSec = [Inf;  diff(tStartUs)/1e6];
+    % A very long gap means a blink or tracking loss, so the preceding
+    % fixation is too far back to be carrying over. Code those as 0 rather
+    % than dropping the trial: dropping would cost trials we cannot spare,
+    % and 0 (= "not a face") is the correct value for "nothing recent".
+    prevIsFace(prevGapSec > maxPrevGapSec) = false;
+
     % index into the TRIMMED HGA
     locIdx = round((edfSec - tOffsetSec) * fs) + 1;
     shiftS = round(fixationOnsetShiftEyeSamples * (fs / eyeTrackerFsHz));
@@ -214,16 +267,18 @@ for mi = 1:numel(movies)
 
     lat  = locIdx(keepF);
     isFc = onFace(keepF);
+    pFc  = prevIsFace(keepF);
 
     % isiPre on the KEPT events, in seconds
-    [lat, so] = sort(lat(:)); isFc = isFc(so);
+    [lat, so] = sort(lat(:)); isFc = isFc(so); pFc = pFc(so);
     isiPre = [NaN; diff(lat)]/fs;
     isiPre(isnan(isiPre)) = median(isiPre, 'omitnan');
 
-    fprintf('fixations: %d on-face, %d non-face\n', sum(isFc), sum(~isFc));
+    fprintf('fixations: %d on-face, %d non-face (prev-face: %d)\n', ...
+        sum(isFc), sum(~isFc), sum(pFc));
 
     MV(end+1) = struct('movieNum',movieNum,'hga',HGA, ...
-        'ev',struct('lat',lat,'isFace',isFc,'isiPre',isiPre), ...
+        'ev',struct('lat',lat,'isFace',isFc,'prevIsFace',pFc,'isiPre',isiPre), ...
         'fs',fs,'channels',{channels},'anatT',anatT,'srcLab',{srcLab}); %#ok<SAGROW>
 end
 
@@ -240,11 +295,9 @@ fprintf('\nTOTAL: %d on-face, %d non-face fixations across %d movie(s)\n', ...
 % Parameter-count sanity check. This is the number that decides whether to
 % trust anything below.
 nBasisApprox = numel(round(ufWin(1)*fs):round(ufWin(2)*fs));
-if isempty(isiSplineDf)
-    nPredApprox = 2;                       % intercept + isFace
-else
-    nPredApprox = 2 + (isiSplineDf - 1);   % plus spline bases
-end
+nPredApprox = 2;                           % intercept + isFace
+if usePrevIsFace,        nPredApprox = nPredApprox + 1; end
+if ~isempty(isiSplineDf), nPredApprox = nPredApprox + (isiSplineDf - 1); end
 fprintf(['Design: ~%d predictors x %d time points. Face trials per predictor ' ...
          '= %.1f\n'], nPredApprox, nBasisApprox, nFaceTot/nPredApprox);
 if nFaceTot < 100
@@ -256,8 +309,8 @@ end
 %  Fit
 %  =========================================================================
 fprintf('\nFitting Unfold...\n');
-[betaFace, betaInt, rerpT] = fitUnfoldFace(MV, channels, fs, ufWin, ...
-    ridgeLambda, isiSplineDf);
+[betaFace, betaInt, rerpT, betaPrev] = fitUnfoldFace(MV, channels, fs, ufWin, ...
+    ridgeLambda, isiSplineDf, usePrevIsFace);
 
 %% Bootstrap CI (optional) --------------------------------------------------
 bootBand = [];
@@ -272,14 +325,16 @@ if nBoot > 0
             n = numel(MVb(mi).ev.lat);
             pick = randi(n, n, 1);
             [lb, so] = sort(MVb(mi).ev.lat(pick));
-            MVb(mi).ev.lat    = lb;
-            MVb(mi).ev.isFace = MVb(mi).ev.isFace(pick(so));
+            MVb(mi).ev.lat        = lb;
+            MVb(mi).ev.isFace     = MVb(mi).ev.isFace(pick(so));
+            MVb(mi).ev.prevIsFace = MVb(mi).ev.prevIsFace(pick(so));
             ii = [NaN; diff(lb)]/MVb(mi).fs;
             ii(isnan(ii)) = median(ii,'omitnan');
             MVb(mi).ev.isiPre = ii;
         end
         try
-            bf = fitUnfoldFace(MVb, channels, fs, ufWin, ridgeLambda, isiSplineDf, true);
+            bf = fitUnfoldFace(MVb, channels, fs, ufWin, ridgeLambda, ...
+                isiSplineDf, usePrevIsFace, true);
             bootAll(b,:,:) = bf;
         catch
             % a resample can be degenerate (e.g. all one condition); skip it
@@ -287,6 +342,29 @@ if nBoot > 0
     end
     bootBand = squeeze(prctile(bootAll, [2.5 97.5], 1));   % 2 x chan x time
 end
+
+%% Pre-t=0 flatness check ---------------------------------------------------
+% A deconvolved beta should be near zero BEFORE the event, because earlier
+% signal has already been assigned to earlier events. Residual structure there
+% means the model has not absorbed the overlap. This quantifies it so you do
+% not have to judge by eye, and so the with/without prevIsFace runs are
+% directly comparable.
+preM  = rerpT < -0.05;
+postM = rerpT > 0.05 & rerpT < 0.5;
+fprintf('\n=========== PRE-t=0 FLATNESS (isFace beta) ===========\n');
+fprintf('%-10s  RMS(pre)   RMS(post)   ratio\n', 'channel');
+rmsOf = @(x) sqrt(mean(x(:).^2));   % avoids the Signal Processing rms()
+for kc = 1:numel(channels)
+    rPre  = rmsOf(betaFace(kc,preM));
+    rPost = rmsOf(betaFace(kc,postM));
+    fprintf('%-10s  %8.4f   %8.4f   %5.2f\n', channels{kc}, rPre, rPost, rPre/rPost);
+end
+fprintf('-----------------------------------------------------\n');
+fprintf(['ratio near 0 = clean (pre-event flat, effect after the event)\n' ...
+         'ratio near 1 or above = the pre-event period carries as much\n' ...
+         'structure as the post-event period, so overlap is NOT resolved.\n']);
+fprintf('Compare this table with and without usePrevIsFace.\n');
+fprintf('=====================================================\n\n');
 
 %% Figure -------------------------------------------------------------------
 nCh = numel(channels);
@@ -302,19 +380,33 @@ for kc = 1:nCh
             'FaceAlpha',0.15, 'EdgeColor','none', 'HandleVisibility','off');
     end
     plot(ax, rerpT, betaFace(kc,:), 'Color',[0.85 0.30 0.20], 'LineWidth',1.7);
+    if usePrevIsFace && ~all(isnan(betaPrev(kc,:)))
+        % The carry-over term, shown so you can see WHAT it absorbed. If this
+        % is large before t=0 while isFace is flat there, the model has
+        % assigned the pre-fixation structure to the previous event, which is
+        % the intended behaviour.
+        plot(ax, rerpT, betaPrev(kc,:), 'Color',[0.35 0.45 0.55], ...
+            'LineWidth',1.1, 'LineStyle','--');
+    end
     xline(ax,0,'k--'); yline(ax,0,'-','Color',[.75 .75 .75]);
     grid(ax,'on');
     ar = anatT(ismember(anatT.label, srcLab{kc}), :);
     if isempty(ar), ttl = channels{kc};
     else, ttl = sprintf('%s  (%s)', channels{kc}, strjoin(unique(ar.group)','/')); end
     title(ax, ttl, 'Interpreter','none');
+    if kc == 1 && usePrevIsFace
+        legend(ax, {'isFace','prevIsFace'}, 'Location','best', 'FontSize',7);
+    end
 end
 xlabel(tl, 'time from fixation onset (s)');
 ylabel(tl, 'deconvolved \Delta HGA (face - non-face)');
+terms = {'1','isFace'};
+if usePrevIsFace, terms{end+1} = 'prevIsFace'; end
 if isempty(isiSplineDf)
-    formulaStr = 'y ~ 1 + isFace  (no ISI spline)';
+    formulaStr = ['y ~ ' strjoin(terms,' + ') '  (no ISI spline)'];
 else
-    formulaStr = sprintf('y ~ 1 + isFace + spl(isiPre,%d)', isiSplineDf);
+    terms{end+1} = sprintf('spl(isiPre,%d)', isiSplineDf);
+    formulaStr = ['y ~ ' strjoin(terms,' + ')];
 end
 title(tl, {sprintf('%s b%d movie(s) %s - Unfold face contrast, %s', ...
         subID, block, mat2str(movies), referencing), ...
@@ -324,27 +416,29 @@ title(tl, {sprintf('%s b%d movie(s) %s - Unfold face contrast, %s', ...
     'Interpreter','tex');
 
 if isempty(isiSplineDf), splTag = 'nospl'; else, splTag = sprintf('spl%d', isiSplineDf); end
-stem = sprintf('%s_b%d_m%s_unfold_face_%s', ...
-    subID, block, strjoin(string(movies),'-'), splTag);
+if usePrevIsFace, prevTag = '_prev'; else, prevTag = ''; end
+stem = sprintf('%s_b%d_m%s_unfold_face_%s%s', ...
+    subID, block, strjoin(string(movies),'-'), splTag, prevTag);
 
 png = fullfile(outDir, [stem '.png']);
 try, exportgraphics(gcf, png, 'Resolution',150); catch, print(gcf, png, '-dpng'); end
 fprintf('Figure -> %s\n', png);
 
 outMat = fullfile(outDir, [stem '.mat']);
-save(outMat, 'betaFace','betaInt','rerpT','bootBand','channels','anatT', ...
-    'srcLab','referencing','ufWin','ridgeLambda','isiSplineDf', ...
-    'nFaceTot','nNonTot','movies','ambiguousMode');
+save(outMat, 'betaFace','betaInt','betaPrev','rerpT','bootBand','channels','anatT', ...
+    'srcLab','referencing','ufWin','ridgeLambda','isiSplineDf','usePrevIsFace', ...
+    'maxPrevGapSec','nFaceTot','nNonTot','movies','ambiguousMode');
 fprintf('Saved -> %s\n', outMat);
 
 %% ======================= local functions ================================
-function [betaFace, betaInt, rerpT] = fitUnfoldFace(MV, channels, fs, ufWin, ...
-    ridgeLambda, isiSplineDf, quiet)
+function [betaFace, betaInt, rerpT, betaPrev] = fitUnfoldFace(MV, channels, fs, ufWin, ...
+    ridgeLambda, isiSplineDf, usePrevIsFace, quiet)
 % Fit per movie, then average betas across movies weighted by trial count.
-if nargin < 7, quiet = false; end
+if nargin < 7 || isempty(usePrevIsFace), usePrevIsFace = false; end
+if nargin < 8, quiet = false; end
 nCh = numel(channels);
 
-accFace = []; accInt = []; wsum = 0; rerpT = [];
+accFace = []; accInt = []; accPrev = []; wsum = 0; rerpT = [];
 
 for mi = 1:numel(MV)
     ev  = MV(mi).ev;
@@ -372,6 +466,9 @@ for mi = 1:numel(MV)
     for e = 1:nEv
         evs(e).isFace = double(ev.isFace(e));
         evs(e).isiPre = ev.isiPre(e);
+        if usePrevIsFace
+            evs(e).prevIsFace = double(ev.prevIsFace(e));
+        end
     end
     EEG.event = evs; EEG.urevent = evs;
 
@@ -386,19 +483,28 @@ for mi = 1:numel(MV)
     useSpline = ~isempty(isiSplineDf) && nEv > 4*isiSplineDf;
     if ~isempty(isiSplineDf) && ~useSpline && ~quiet
         warning(['Only %d events, need > %d for a df=%d spline. ' ...
-                 'Falling back to y ~ 1 + isFace for movie %d.'], ...
+                 'Falling back to no spline for movie %d.'], ...
             nEv, 4*isiSplineDf, isiSplineDf, MV(mi).movieNum);
     end
+
+    % prevIsFace needs both levels present or the column is constant and the
+    % design becomes singular. A bootstrap resample can lose one level.
+    usePrev = usePrevIsFace && numel(unique(ev.prevIsFace)) > 1;
+    if usePrevIsFace && ~usePrev && ~quiet
+        warning('prevIsFace is constant for movie %d; dropping that term.', ...
+            MV(mi).movieNum);
+    end
+
     % isFace is coded 0/1, so a plain continuous term gives exactly the
     % face-minus-nonface difference and avoids any ambiguity about how
     % cat() picks its reference level and names the resulting column.
     % If you switch to cat(isFace), check ufr.param.name: the column will be
     % named for the non-reference LEVEL, and the sign follows from that.
-    if useSpline
-        formula = sprintf('y ~ 1 + isFace + spl(isiPre,%d)', isiSplineDf);
-    else
-        formula = 'y ~ 1 + isFace';
-    end
+    terms = {'1', 'isFace'};
+    if usePrev,   terms{end+1} = 'prevIsFace'; end
+    if useSpline, terms{end+1} = sprintf('spl(isiPre,%d)', isiSplineDf); end
+    formula = ['y ~ ' strjoin(terms, ' + ')];
+
     cfgDesign = struct('eventtypes', {{'fixation'}}, 'formula', formula);
     if ~quiet, fprintf('  movie %d: %s\n', MV(mi).movieNum, formula); end
 
@@ -426,7 +532,11 @@ for mi = 1:numel(MV)
         fprintf('  predictors: %s\n', strjoin(pn, ', '));
     end
 
-    iFace = find(contains(pn, 'isface'), 1);
+    % Match predictor names EXACTLY. contains(pn,'isface') would also match
+    % 'previsface', and which one find(...,1) returned would then depend on
+    % Unfold's column ordering. Exact match removes that dependence.
+    iFace = find(strcmp(pn, 'isface'), 1);
+    iPrev = find(strcmp(pn, 'previsface'), 1);
     iInt  = find(contains(pn, 'intercept'), 1);
     if isempty(iFace)
         error(['Could not find the isFace predictor. uf_condense returned ' ...
@@ -445,14 +555,20 @@ for mi = 1:numel(MV)
 
     bF = squeeze(ufr.beta(:,:,iFace));       % chan x time
     bI = squeeze(ufr.beta(:,:,min(iInt, nBetaPred)));
+    if ~isempty(iPrev) && iPrev <= nBetaPred
+        bP = squeeze(ufr.beta(:,:,iPrev));
+    else
+        bP = nan(size(bF));
+    end
 
     w = min(sum(ev.isFace), sum(~ev.isFace));   % weight by the SMALLER cell
     if isempty(accFace)
-        accFace = w*bF; accInt = w*bI;
+        accFace = w*bF; accInt = w*bI; accPrev = w*bP;
     else
-        L = min(size(accFace,2), size(bF,2));
+        L = min([size(accFace,2), size(bF,2)]);
         accFace = accFace(:,1:L) + w*bF(:,1:L);
         accInt  = accInt(:,1:L)  + w*bI(:,1:L);
+        accPrev = accPrev(:,1:L) + w*bP(:,1:L);
         rerpT   = rerpT(1:L);
     end
     wsum = wsum + w;
@@ -461,6 +577,7 @@ end
 assert(wsum > 0, 'No movie produced a usable fit.');
 betaFace = accFace / wsum;
 betaInt  = accInt  / wsum;
+betaPrev = accPrev / wsum;
 end
 
 % -------------------------------------------------------------------------
