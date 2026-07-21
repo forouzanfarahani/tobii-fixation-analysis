@@ -406,17 +406,41 @@ for mi = 1:numel(MV)
 
     if isempty(rerpT), rerpT = ufr.times(:)'; end
 
-    % locate the isFace predictor among the condensed betas
-    pn = lower(string(ufr.param.name));
+    % Locate the isFace predictor. ufr.param is a struct array; .name entries
+    % are usually char but can be non-char (empty or nested) for spline
+    % params, so string() on the whole cell fails. Walk it element by element.
+    np = numel(ufr.param);
+    pn = cell(1, np);
+    for q = 1:np
+        v = ufr.param(q).name;
+        if iscell(v), if isempty(v), v = ''; else, v = v{1}; end, end
+        if isstring(v), v = char(v); end
+        if ~ischar(v), v = ''; end
+        pn{q} = lower(v);
+    end
+    if ~quiet
+        fprintf('  predictors: %s\n', strjoin(pn, ', '));
+    end
+
     iFace = find(contains(pn, 'isface'), 1);
     iInt  = find(contains(pn, 'intercept'), 1);
     if isempty(iFace)
-        error('Could not find the isFace predictor in uf_condense output.');
+        error(['Could not find the isFace predictor. uf_condense returned ' ...
+               'predictors: %s'], strjoin(pn, ', '));
     end
     if isempty(iInt), iInt = 1; end
 
+    % ufr.beta is chan x time x predictor. Unfold dropped one spline basis
+    % for collinearity (the "removed due to collinearity (as intended)"
+    % message), so verify the predictor index is actually addressable rather
+    % than trusting numel(param) to match size(beta,3).
+    nBetaPred = size(ufr.beta, 3);
+    assert(iFace <= nBetaPred, ...
+        ['isFace is predictor %d but uf_condense returned only %d beta ' ...
+         'slices. Predictors: %s'], iFace, nBetaPred, strjoin(pn, ', '));
+
     bF = squeeze(ufr.beta(:,:,iFace));       % chan x time
-    bI = squeeze(ufr.beta(:,:,iInt));
+    bI = squeeze(ufr.beta(:,:,min(iInt, nBetaPred)));
 
     w = min(sum(ev.isFace), sum(~ev.isFace));   % weight by the SMALLER cell
     if isempty(accFace)
