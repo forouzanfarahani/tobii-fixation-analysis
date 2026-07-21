@@ -8,8 +8,7 @@
 %
 %  The contrast is the point: both conditions share the same fixation/saccade
 %  statistics, so the difference cancels oculomotor/rhythmic confounds that a
-%  single-condition average cannot. This mirrors the correct-vs-incorrect
-%  design in the reference (Henin/London) hippocampal saccade analysis.
+%  single-condition average cannot.
 %
 %  CAVEAT, read this before interpreting results
 %  ---------------------------------------------
