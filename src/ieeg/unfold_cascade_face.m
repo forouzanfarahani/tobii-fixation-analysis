@@ -76,7 +76,7 @@ anatRequireTop = true;
 anatHemi       = 'both';
 
 % --- Unfold design --------------------------------------------------------
-ufWin        = [-0.3 0.6];        % deconvolution window (s)
+ufWin        = [-0.3 0.9];        % deconvolution window (s)
 ridgeLambda  = 2.0;               % multiple of mean(diag(XtX)); 0.3-3 sane.
                                   % Matches unfold_saccade_theta. With few
                                   % trials, more shrinkage is safer.
@@ -132,6 +132,22 @@ minCutToSac  = 0.08;    % s. Saccades sooner than this were programmed before
 maxSacToFix  = 0.20;    % s. Longest saccade-to-fixation gap accepted as that
                         % saccade's landing fixation.
 
+splitCutByScene = true;  % model scene changes and continuity cuts as TWO
+                         % separate cut kernels instead of one.
+                         %
+                         % WHY. A scene change is a bigger perceptual reset
+                         % than a continuity cut within an ongoing scene. One
+                         % kernel fits the AVERAGE of two different responses,
+                         % and a misspecified nuisance regressor leaves
+                         % residual variance that can end up in the fixation
+                         % kernel.
+                         %
+                         % Unlike splitCutByFace, this label belongs to the
+                         % CUT itself: it is known independently of where the
+                         % eyes went, and EVERY cut has one. So it costs no
+                         % trials and shares no variance with the fixation
+                         % isFace term.
+                         % NY961 movies 1-3: 34 scene changes, 52 continuity.
 cutTypes     = {'cut','zoom in','zoom out'};
                         % {} = all. NOTE: a zoom is not an instantaneous
                         % onset the way a hard cut is, so pooling them under
@@ -206,7 +222,7 @@ if ~exist(outDir,'dir'), mkdir(outDir); end
 taskDir = fullfile(baseDir, subID, 'tasks', sprintf('%s_FilmFest_Block%d-ECoG', subID, block));
 coordFile = fullfile(baseDir, subID, 'anatomy', 'coordinates.xlsx');
 
-MV = struct('movieNum',{},'hga',{},'ev',{},'cutLat',{},'cutIsF',{}, ...
+MV = struct('movieNum',{},'hga',{},'ev',{},'cutLat',{},'cutIsF',{},'cutCat',{}, ...
             'sacLat',{},'sacIsF',{}, ...
             'fs',{},'channels',{},'anatT',{},'srcLab',{});
 
@@ -345,7 +361,7 @@ for mi = 1:numel(movies)
     % fixation times in movie seconds, aligned with the kept-fixation list
     fixTmov = double(F.onset_s);
 
-    cutLat = []; cutIsF = []; sacLat = []; sacIsF = [];
+    cutLat = []; cutIsF = []; cutCat = {}; sacLat = []; sacIsF = [];
     nChain = 0; nNoSac = 0; nNoFix = 0;
 
     if modelCut
@@ -361,7 +377,12 @@ for mi = 1:numel(movies)
             keepC = true(numel(cutT),1);
         end
         keepC = keepC & cutT > 0;      % start_time 0 is movie onset, not a cut
-        cutT  = sort(cutT(keepC));
+        % scene_category travels with the cut times through the sort, so the
+        % two stay aligned. Every cut has a category, unlike the face label.
+        scat  = lower(strtrim(getCol(Ct,'scene_category')));
+        [cutT, cOrd] = sort(cutT(keepC));
+        cutCatAll = scat(keepC);
+        cutCatAll = cutCatAll(cOrd);
 
         cutIsFace = nan(numel(cutT),1);      % face label of the landing fixation
         sacPick   = nan(numel(cutT),1);      % movie-seconds of the chosen saccade
@@ -383,6 +404,18 @@ for mi = 1:numel(movies)
         ok = cutIdx >= 1 & cutIdx <= size(HGA,2);
         cutLat = cutIdx(ok);
         cutIsF = cutIsFace(ok);
+        cutCat = cutCatAll(ok);
+        % Unfold cannot take NaN in the design matrix, so cuts with no linked
+        % saccade+fixation cannot be kept when the cut kernel is face-split.
+        if splitCutByFace
+            hasLbl = ~isnan(cutIsF);
+            if any(~hasLbl)
+                fprintf('  dropping %d unlinked cuts (no face label)\n', sum(~hasLbl));
+            end
+            cutLat = cutLat(hasLbl);
+            cutIsF = cutIsF(hasLbl);
+            cutCat = cutCat(hasLbl);
+        end
 
         if modelSaccade
             sp = sacPick(ok);
@@ -397,6 +430,11 @@ for mi = 1:numel(movies)
         fprintf(['cuts: %d modelled (%d linked to a saccade+fixation: ' ...
                  '%d face, %d non-face; no saccade %d, no landing fixation %d)\n'], ...
             numel(cutLat), nChain, sum(cutIsF==1), sum(cutIsF==0), nNoSac, nNoFix);
+        if splitCutByScene
+            fprintf('  cut kernels: %d scene change, %d continuity\n', ...
+                sum(strcmp(cutCat,'scene change')), ...
+                sum(strcmp(cutCat,'continuity cut')));
+        end
         if modelSaccade
             fprintf('saccades: %d modelled (cut-triggered only)\n', numel(sacLat));
         end
@@ -430,7 +468,7 @@ for mi = 1:numel(movies)
         end
         near = d2c <= win1;
         pct  = 100*sum(near)/max(numel(lat),1);
-        fprintf('  %.0f%% of fixations fall within %.1f s after a cut\n', pct, round(1.0*fs));
+        fprintf('  %.0f%% of fixations fall within %.1f s after a cut\n', pct, win1/fs);
         if any(near)
             dn = sort(d2c(near))/fs;
             fprintf(['    of those: median %.0f ms, IQR %.0f-%.0f ms ' ...
@@ -444,13 +482,14 @@ for mi = 1:numel(movies)
                      'fixation regressors are highly overlapped here. This does ' ...
                      'NOT drop trials, but watch the ridge ordering check, and ' ...
                      'consider a shorter ufWin (less kernel overlap) or a larger ' ...
-                     'ridgeLambda.'], pct, nearCutWin);
+                     'ridgeLambda.'], pct, win1/fs);
         end
     end
 
     MV(end+1) = struct('movieNum',movieNum,'hga',HGA, ...
         'ev',struct('lat',lat,'isFace',isFc,'prevIsFace',pFc,'isiPre',isiPre), ...
-        'cutLat',cutLat,'cutIsF',cutIsF,'sacLat',sacLat,'sacIsF',sacIsF, ...
+        'cutLat',cutLat,'cutIsF',cutIsF,'cutCat',{cutCat}, ...
+        'sacLat',sacLat,'sacIsF',sacIsF, ...
         'fs',fs,'channels',{channels},'anatT',anatT,'srcLab',{srcLab}); %#ok<SAGROW>
 end
 
@@ -470,6 +509,8 @@ nBasisApprox = numel(round(ufWin(1)*fs):round(ufWin(2)*fs));
 nPredApprox = 2;                           % intercept + isFace
 if usePrevIsFace,        nPredApprox = nPredApprox + 1; end
 if ~isempty(isiSplineDf), nPredApprox = nPredApprox + (isiSplineDf - 1); end
+if modelCut,     nPredApprox = nPredApprox + 1 + splitCutByFace + splitCutByScene; end
+if modelSaccade, nPredApprox = nPredApprox + 1 + splitSaccadeByFace; end
 fprintf(['Design: ~%d predictors x %d time points. Face trials per predictor ' ...
          '= %.1f\n'], nPredApprox, nBasisApprox, nFaceTot/nPredApprox);
 if nFaceTot < 100
@@ -484,7 +525,7 @@ fprintf('\nFitting Unfold...\n');
 [betaFace, betaInt, rerpT, betaPrev, betaCut, betaCutFace, betaSacFace] = ...
     fitUnfoldFace(MV, channels, fs, ufWin, ...
     ridgeLambda, isiSplineDf, usePrevIsFace, modelCut, modelSaccade, cutTypes, ...
-    splitCutByFace, splitSaccadeByFace, splitFixationByFace);
+    splitCutByFace, splitSaccadeByFace, splitFixationByFace, splitCutByScene);
 
 %% Bootstrap CI (optional) --------------------------------------------------
 bootBand = [];
@@ -509,7 +550,8 @@ if nBoot > 0
         try
             bf = fitUnfoldFace(MVb, channels, fs, ufWin, ridgeLambda, ...
                 isiSplineDf, usePrevIsFace, modelCut, modelSaccade, cutTypes, ...
-                splitCutByFace, splitSaccadeByFace, splitFixationByFace, true);
+                splitCutByFace, splitSaccadeByFace, splitFixationByFace, ...
+                splitCutByScene, true);
             bootAll(b,:,:) = bf;
         catch
             % a resample can be degenerate (e.g. all one condition); skip it
@@ -583,7 +625,12 @@ xlabel(tl, 'time from that kernel''s own event (s)');
 title(tl, [{sprintf('%s b%d movies %s - cut/saccade/fixation cascade, %s', ...
     subID, block, mat2str(movies), referencing)}, ttl(:)'], 'Interpreter','none');
 
-stem = sprintf('%s_b%d_m%s_unfold_face_%s%s', ...
+if isempty(isiSplineDf), splTag = 'nospl'; else, splTag = sprintf('spl%d', isiSplineDf); end
+if usePrevIsFace, prevTag = '_prev'; else, prevTag = ''; end
+if modelCut,     prevTag = [prevTag '_cut']; end
+if modelSaccade, prevTag = [prevTag '_sac']; end
+if splitCutByScene && modelCut, prevTag = [prevTag '_scene']; end
+stem = sprintf('%s_b%d_m%s_cascade_%s%s', ...
     subID, block, strjoin(string(movies),'-'), splTag, prevTag);
 
 png = fullfile(outDir, [stem '.png']);
@@ -594,7 +641,7 @@ outMat = fullfile(outDir, [stem '.mat']);
 save(outMat, 'betaFace','betaInt','betaPrev','betaCut','betaCutFace','betaSacFace','rerpT','bootBand','channels','anatT', ...
     'srcLab','referencing','ufWin','ridgeLambda','isiSplineDf','usePrevIsFace', ...
     'modelCut','modelSaccade','cutTypes', ...
-    'splitCutByFace','splitSaccadeByFace','splitFixationByFace', ...
+    'splitCutByFace','splitSaccadeByFace','splitFixationByFace','splitCutByScene', ...
     'maxCutToSac','minCutToSac','maxSacToFix', ...
     'maxPrevGapSec','nFaceTot','nNonTot','movies','ambiguousMode');
 fprintf('Saved -> %s\n', outMat);
@@ -612,7 +659,7 @@ end
 
 function [betaFace, betaInt, rerpT, betaPrev, betaCut, betaCutFace, betaSacFace] = fitUnfoldFace(MV, channels, fs, ufWin, ...
     ridgeLambda, isiSplineDf, usePrevIsFace, modelCut, modelSaccade, cutTypes, ...
-    splitCutByFace, splitSaccadeByFace, splitFixationByFace, quiet)
+    splitCutByFace, splitSaccadeByFace, splitFixationByFace, splitCutByScene, quiet)
 % Fit per movie, then average betas across movies weighted by trial count.
 if nargin < 7  || isempty(usePrevIsFace), usePrevIsFace = false; end
 if nargin < 8  || isempty(modelCut),      modelCut      = false; end
@@ -621,7 +668,8 @@ if nargin < 10, cutTypes = {'cut'}; end
 if nargin < 11 || isempty(splitCutByFace),      splitCutByFace = false; end
 if nargin < 12 || isempty(splitSaccadeByFace),  splitSaccadeByFace = false; end
 if nargin < 13 || isempty(splitFixationByFace), splitFixationByFace = true; end
-if nargin < 14, quiet = false; end
+if nargin < 14 || isempty(splitCutByScene), splitCutByScene = false; end
+if nargin < 15, quiet = false; end
 nCh = numel(channels);
 
 accFace = []; accInt = []; accPrev = []; accCut = [];
@@ -671,9 +719,17 @@ for mi = 1:numel(MV)
     % fixation) in a SEPARATE field. Using distinct field names per event
     % type keeps the three splits independent: turning one off does not
     % change the others.
+    cutCat = MV(mi).cutCat;
+    if splitCutByScene && ~isempty(cutCat)
+        isSC = strcmp(cutCat(:)', 'scene change');
+        cutTypeV = repmat({'cut_cont'}, 1, nCut);
+        cutTypeV(isSC) = {'cut_scene'};
+    else
+        cutTypeV = repmat({'cut'}, 1, nCut);
+    end
     if nCut > 0
         ce = struct('latency', num2cell(cutLat(:).'), ...
-                    'type',    repmat({'cut'}, 1, nCut), ...
+                    'type',    cutTypeV, ...
                     'urevent', num2cell(nEv + (1:nCut)));
         [ce.isFace] = deal(NaN); [ce.isiPre] = deal(NaN);
         if usePrevIsFace, [ce.prevIsFace] = deal(NaN); end
@@ -705,6 +761,18 @@ for mi = 1:numel(MV)
     % A split is only possible if BOTH levels are present among that event
     % type's labelled events; a movie can easily have all-face or all-nonface
     % cuts, which would make the column constant and the design singular.
+    if ~isempty(isiSplineDf)
+        assert(isiSplineDf >= 4, ...
+            'isiSplineDf must be >= 4 or [] to disable. Got %d.', isiSplineDf);
+    end
+    useSpline = ~isempty(isiSplineDf) && nEv > 4*isiSplineDf;
+
+    usePrev = usePrevIsFace && numel(unique(ev.prevIsFace)) > 1;
+    if usePrevIsFace && ~usePrev && ~quiet
+        warning('prevIsFace is constant for movie %d; dropping that term.', ...
+            MV(mi).movieNum);
+    end
+
     fixTerms = {'1','isFace'};
     if usePrev,   fixTerms{end+1} = 'prevIsFace'; end
     if useSpline, fixTerms{end+1} = sprintf('spl(isiPre,%d)', isiSplineDf); end
@@ -719,16 +787,21 @@ for mi = 1:numel(MV)
     canSplitCut = splitCutByFace && nCut > 0 && ...
         numel(unique(cutIsF(~isnan(cutIsF)))) > 1;
     if nCut > 0
-        if canSplitCut
-            forms{end+1}  = 'y ~ 1 + cutFace';
-        else
-            forms{end+1}  = 'y ~ 1';
-            if splitCutByFace && ~quiet
-                warning(['cutFace has <2 levels for movie %d; cut kernel ' ...
-                         'left unsplit.'], MV(mi).movieNum);
+        % One kernel per cut type present. With splitCutByScene this gives
+        % cut_scene and cut_cont their own kernels; otherwise a single 'cut'.
+        uct = unique(cutTypeV, 'stable');
+        for q = 1:numel(uct)
+            etypes{end+1} = uct(q);                       %#ok<AGROW>
+            if canSplitCut
+                forms{end+1} = 'y ~ 1 + cutFace';         %#ok<AGROW>
+            else
+                forms{end+1} = 'y ~ 1';                   %#ok<AGROW>
             end
         end
-        etypes{end+1} = {'cut'};
+        if splitCutByFace && ~canSplitCut && ~quiet
+            warning(['cutFace has <2 levels for movie %d; cut kernel ' ...
+                     'left unsplit.'], MV(mi).movieNum);
+        end
     end
 
     canSplitSac = splitSaccadeByFace && nSac > 0 && ...
@@ -799,7 +872,7 @@ for mi = 1:numel(MV)
     iFace = find(strcmp(pn, 'isface') & isFix, 1);
     iPrev = find(strcmp(pn, 'previsface') & isFix, 1);
     iInt  = find(contains(pn, 'intercept') & isFix, 1);
-    iCut     = find(contains(pn, 'intercept') & strcmp(pe, 'cut'), 1);
+    iCut     = find(contains(pn, 'intercept') & startsWith(pe, 'cut'));
     iCutFace = find(strcmp(pn, 'cutface'), 1);
     iSacFace = find(strcmp(pn, 'sacface'), 1);
     if isempty(iFace)
@@ -828,8 +901,10 @@ for mi = 1:numel(MV)
     % The cut kernel, kept for inspection: it shows WHAT the model absorbed.
     % A large cut kernel with a flat isFace kernel means the confound was
     % real and has been removed.
-    if ~isempty(iCut) && iCut <= nBetaPred
-        bC = squeeze(ufr.beta(:,:,iCut));
+    iCutOK = iCut(iCut <= nBetaPred);
+    if ~isempty(iCutOK)
+        % average across cut kernels when split by scene category
+        bC = squeeze(mean(ufr.beta(:,:,iCutOK), 3));
     else
         bC = nan(size(bF));
     end
