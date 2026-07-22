@@ -50,26 +50,27 @@ shanks      = {'A','B','C','E','F'};
 tfrChannels = {'B''1','B''2','C''1', ...      % L hippocampus 100%
                'B3','B4', ...                  % R hippocampus 96/100%
                'E''1','E''2','E''3', ...       % entorhinal gradient
-               'F''1','F''2','F''3'};          % parahippocampal                    % parahippocampal
+               'F''1','F''2','F''3'};          % parahippocampal
 
-ufWin       = [-0.5 1.0];        % DISPLAY window (what you want to see), s.
-                                 % Extended to +2.0 s to watch the low-freq
-                                 % (1-3 Hz) band develop past the theta reset.
-tfrPad      = 0.75;               % s of extra data each side for wavelet support.
+ufWin       = [-0.5 1.0];        % DISPLAY window (what gets saved/plotted), s.
+                                 % Asymmetric: -0.5 s pre to +1.0 s post-saccade,
+                                 % long enough to watch the theta reset settle.
+tfrPad      = 1.25;              % s of extra data each side for wavelet support.
                                  % The TFR is COMPUTED on [ufWin +/- tfrPad] so
                                  % every displayed time point has a full wavelet
-                                 % under it, then cropped back to ufWin. This is
-                                 % what removes the low-freq corner glow at the
-                                 % edge. Sizing rule: an N-cycle Morlet at freq f
-                                 % needs (N/2)/f seconds each side. At the 1 Hz
-                                 % floor with 5 cycles that is 2.5 s, so pad MUST
-                                 % be >= 2.5 s or the 1-2 Hz band is edge-corrupted
-                                 % at the +2.0 s edge. (Was 0.75 when floor was 2 Hz
-                                 % and window ended at +1.0.)
+                                 % under it, then cropped back to ufWin -- this is
+                                 % what removes the low-freq edge glow.
+                                 % Sizing rule: morletWavelet truncates at +/-3*sigma
+                                 % = 3*nCyc/(2*pi*f) s each side, largest at the LOW
+                                 % freq floor. At the 2 Hz floor with 5 cycles that is
+                                 % 3*5/(2*pi*2) = 1.19 s, so pad must be >= ~1.2 s or
+                                 % the 2-4 Hz band is edge-corrupted at the window
+                                 % edges. 1.25 covers it (asserted below). If you drop
+                                 % the freqRange floor to 1 Hz, raise pad to >= 2.4 s.
 thetaBand   = [4 8];
-freqRange   = [2 30];            % floor dropped 2 -> 1 Hz to see how low the
-                                 % post-saccade / next-saccade band extends.
-                                 % Requires the enlarged tfrPad above.
+freqRange   = [2 30];            % TFR frequency range (Hz). 2 Hz floor; if you lower
+                                 % it, raise tfrPad to match (see the sizing rule
+                                 % above) or the low band is edge-corrupted.
 nFreq       = 40;
 tfrCycles   = 5;                 % keep at 5: comparable to gated pipeline + prior
                                  % runs. NOTE: at 1 Hz a 5-cycle wavelet is 5 s
@@ -118,6 +119,15 @@ saccadeOnsetShiftEyeSamples = 3;         % eye-tracker samples to shift onsets b
 eyeTrackerFsHz              = 120;       % ClusterFix input rate (Neon interpolated)
 
 freqs     = logspace(log10(freqRange(1)), log10(freqRange(2)), nFreq);
+% Guard: the Morlet half-support (3*sigma) at the LOW freq floor must fit inside
+% tfrPad, or the displayed window edges are wavelet-edge-corrupted. Tying the
+% check to freqRange(1) means a future floor change cannot silently reintroduce
+% the low-freq edge glow.
+waveletHalfSec = 3*tfrCycles/(2*pi*freqRange(1));
+assert(tfrPad >= waveletHalfSec, ...
+    ['tfrPad (%.2f s) < Morlet half-support at %g Hz (%.2f s): raise tfrPad to ' ...
+     '>= %.2f s or raise the freqRange floor.'], ...
+    tfrPad, freqRange(1), waveletHalfSec, waveletHalfSec);
 thetaMask = freqs>=thetaBand(1) & freqs<=thetaBand(2);
 % window stamp in the tag so different windows do not overwrite each other's files
 winTag  = sprintf('w%dto%d', round(ufWin(1)*1000), round(ufWin(2)*1000));
