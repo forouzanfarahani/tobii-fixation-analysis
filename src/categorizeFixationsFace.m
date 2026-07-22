@@ -28,6 +28,10 @@ function [fixTable, summary] = categorizeFixationsFace(fixPath, facePath, logPat
 %                              of being counted as non-face. 0 = keep all (default).
 %     'RelMargin'   0          if >0, per-box margin = max(Margin, RelMargin*
 %                              min(w,h)); 0 = fixed Margin only (default).
+%     'SmallFaceBufferPx' 35   exclusion band (px) around a DROPPED small face;
+%                              a fixation within it is flagged excluded_small_face
+%                              (near-miss just outside the small box), not
+%                              non-face. Only active when MinFaceSizePx > 0.
 %     'OutDir'      ''         if set, save table (.mat/.csv) and QC png here
 %
 %   OUTPUTS
@@ -61,7 +65,7 @@ function [fixTable, summary] = categorizeFixationsFace(fixPath, facePath, logPat
 %                  face_coverage             union face area / movie area for the
 %                                            frame (a chance-level baseline for
 %                                            landing on a face)
-%                  excluded_small_face       fixation fell on a face dropped for
+%                  excluded_small_face       fixation on OR near a face dropped for
 %                                            being < MinFaceSizePx -- drop from
 %                                            BOTH conditions, do not call non-face
 %     summary  : struct with counts/proportions (by count and by time),
@@ -77,6 +81,7 @@ ip.addParameter('QCFrames', 3);
 ip.addParameter('AmbiguousBufferPx', 25);   % |dist to box edge| <= this -> ambiguous
 ip.addParameter('MinFaceSizePx', 0);        % ignore faces smaller than this (min side, px)
 ip.addParameter('RelMargin', 0);            % >0: per-box margin = max(Margin, RelMargin*min(w,h))
+ip.addParameter('SmallFaceBufferPx', 35);   % exclusion band (px) around DROPPED small faces (near-miss)
 ip.addParameter('OutDir', '');
 ip.parse(varargin{:});
 opt = ip.Results;
@@ -184,15 +189,20 @@ for i = 1:nfix
         face_w(i) = bestW; face_h(i) = bestH;
     end
 
-    % Flag fixations landing on a face we dropped for being too small, so they
+    % Flag fixations on OR near a face we dropped for being too small, so they
     % can be excluded from BOTH conditions instead of silently counted as
-    % non-face.
-    for k = 1:size(small,1)
-        bx = small(k,1)+offX; by = small(k,2)+offY; bw = small(k,3); bh = small(k,4);
-        mrg = opt.Margin;
-        if opt.RelMargin > 0, mrg = max(opt.Margin, opt.RelMargin*min(bw,bh)); end
-        if sx >= bx-mrg && sx <= bx+bw+mrg && sy >= by-mrg && sy <= by+bh+mrg
-            excluded_small_face(i) = true;
+    % non-face. The band is widened by SmallFaceBufferPx to also catch
+    % near-miss fixations that tracker error pushed just outside the small box
+    % (they otherwise leak into the non-face condition). Skip fixations already
+    % on a qualifying face.
+    if ~on_face(i)
+        for k = 1:size(small,1)
+            bx = small(k,1)+offX; by = small(k,2)+offY; bw = small(k,3); bh = small(k,4);
+            bmrg = max(opt.Margin, opt.SmallFaceBufferPx);
+            if opt.RelMargin > 0, bmrg = max(bmrg, opt.RelMargin*min(bw,bh)); end
+            if sx >= bx-bmrg && sx <= bx+bw+bmrg && sy >= by-bmrg && sy <= by+bh+bmrg
+                excluded_small_face(i) = true;
+            end
         end
     end
 end
