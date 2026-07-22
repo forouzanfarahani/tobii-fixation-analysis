@@ -524,7 +524,7 @@ end
 fprintf('\nFitting Unfold...\n');
 [betaFace, betaInt, rerpT, betaPrev, betaCut, betaCutFace, betaSacFace] = ...
     fitUnfoldFace(MV, channels, fs, ufWin, ...
-    ridgeLambda, isiSplineDf, usePrevIsFace, modelCut, modelSaccade, cutTypes, ...
+    ridgeLambda, isiSplineDf, usePrevIsFace, modelCut, modelSaccade, ...
     splitCutByFace, splitSaccadeByFace, splitFixationByFace, splitCutByScene);
 
 %% Bootstrap CI (optional) --------------------------------------------------
@@ -549,7 +549,7 @@ if nBoot > 0
         end
         try
             bf = fitUnfoldFace(MVb, channels, fs, ufWin, ridgeLambda, ...
-                isiSplineDf, usePrevIsFace, modelCut, modelSaccade, cutTypes, ...
+                isiSplineDf, usePrevIsFace, modelCut, modelSaccade, ...
                 splitCutByFace, splitSaccadeByFace, splitFixationByFace, ...
                 splitCutByScene, true);
             bootAll(b,:,:) = bf;
@@ -658,22 +658,21 @@ end
 end
 
 function [betaFace, betaInt, rerpT, betaPrev, betaCut, betaCutFace, betaSacFace] = fitUnfoldFace(MV, channels, fs, ufWin, ...
-    ridgeLambda, isiSplineDf, usePrevIsFace, modelCut, modelSaccade, cutTypes, ...
+    ridgeLambda, isiSplineDf, usePrevIsFace, modelCut, modelSaccade, ...
     splitCutByFace, splitSaccadeByFace, splitFixationByFace, splitCutByScene, quiet)
 % Fit per movie, then average betas across movies weighted by trial count.
 if nargin < 7  || isempty(usePrevIsFace), usePrevIsFace = false; end
 if nargin < 8  || isempty(modelCut),      modelCut      = false; end
 if nargin < 9  || isempty(modelSaccade),  modelSaccade  = false; end
-if nargin < 10, cutTypes = {'cut'}; end
-if nargin < 11 || isempty(splitCutByFace),      splitCutByFace = false; end
-if nargin < 12 || isempty(splitSaccadeByFace),  splitSaccadeByFace = false; end
-if nargin < 13 || isempty(splitFixationByFace), splitFixationByFace = true; end
-if nargin < 14 || isempty(splitCutByScene), splitCutByScene = false; end
-if nargin < 15, quiet = false; end
+if nargin < 10 || isempty(splitCutByFace),      splitCutByFace = false; end
+if nargin < 11 || isempty(splitSaccadeByFace),  splitSaccadeByFace = false; end
+if nargin < 12 || isempty(splitFixationByFace), splitFixationByFace = true; end
+if nargin < 13 || isempty(splitCutByScene), splitCutByScene = false; end
+if nargin < 14, quiet = false; end
 nCh = numel(channels);
 
-accFace = []; accInt = []; accPrev = []; accCut = [];
-accCutF = []; accSacF = []; wsum = 0; rerpT = [];
+accFace = []; accInt = []; accPrev = []; accCut = []; accCutF = []; accSacF = [];
+wFaceS = 0; wIntS = 0; wPrevS = 0; wCutS = 0; wCutFS = 0; wSacFS = 0; rerpT = [];
 
 for mi = 1:numel(MV)
     ev  = MV(mi).ev;
@@ -923,30 +922,61 @@ for mi = 1:numel(MV)
         bSF = nan(size(bF));
     end
 
-    w = min(sum(ev.isFace), sum(~ev.isFace));   % weight by the SMALLER cell
+    % Per-kernel weights: pool each kernel by ITS OWN effective sample size,
+    % not the fixation balance. Face contrasts use the smaller of the two
+    % label cells; intercepts use the event count.
+    wFix  = min(sum(ev.isFace), sum(~ev.isFace));   % fixation face contrast
+    wCut  = nCut;                                    % cut intercept
+    wCutF = min(sum(cutIsF==1), sum(cutIsF==0));     % cut face contrast
+    wSacF = min(sum(sacIsF==1), sum(sacIsF==0));     % saccade face contrast
+
     if isempty(accFace)
-        accFace = w*bF; accInt = w*bI; accPrev = w*bP; accCut = w*bC;
-        accCutF = w*bCF; accSacF = w*bSF;
-    else
-        L = min([size(accFace,2), size(bF,2)]);
-        accFace = accFace(:,1:L) + w*bF(:,1:L);
-        accInt  = accInt(:,1:L)  + w*bI(:,1:L);
-        accPrev = accPrev(:,1:L) + w*bP(:,1:L);
-        accCut  = accCut(:,1:L)  + w*bC(:,1:L);
-        accCutF = accCutF(:,1:L) + w*bCF(:,1:L);
-        accSacF = accSacF(:,1:L) + w*bSF(:,1:L);
-        rerpT   = rerpT(1:L);
+        Z = zeros(size(bF));
+        accFace = Z; accInt = Z; accPrev = Z; accCut = Z; accCutF = Z; accSacF = Z;
     end
-    wsum = wsum + w;
+    % keep every accumulator (and rerpT) on the common length
+    L = min(size(accFace,2), size(bF,2));
+    accFace = accFace(:,1:L); accInt = accInt(:,1:L); accPrev = accPrev(:,1:L);
+    accCut  = accCut(:,1:L);  accCutF = accCutF(:,1:L); accSacF = accSacF(:,1:L);
+    rerpT   = rerpT(1:L);
+    % Add each kernel only when it is finite for THIS movie. A movie whose
+    % cuts/saccades cannot be face-split contributes NaN there; skipping it
+    % keeps that NaN from wiping out the pooled kernel, while the movie's
+    % fixation kernel still counts.
+    [accFace,wFaceS] = addKernel(accFace, wFaceS, bF(:,1:L),  wFix);
+    [accInt, wIntS ] = addKernel(accInt,  wIntS,  bI(:,1:L),  wFix);
+    [accPrev,wPrevS] = addKernel(accPrev, wPrevS, bP(:,1:L),  wFix);
+    [accCut, wCutS ] = addKernel(accCut,  wCutS,  bC(:,1:L),  wCut);
+    [accCutF,wCutFS] = addKernel(accCutF, wCutFS, bCF(:,1:L), wCutF);
+    [accSacF,wSacFS] = addKernel(accSacF, wSacFS, bSF(:,1:L), wSacF);
 end
 
-assert(wsum > 0, 'No movie produced a usable fit.');
-betaFace = accFace / wsum;
-betaInt  = accInt  / wsum;
-betaPrev = accPrev / wsum;
-betaCut  = accCut  / wsum;
-betaCutFace = accCutF / wsum;
-betaSacFace = accSacF / wsum;
+assert(wFaceS > 0, 'No movie produced a usable fixation fit.');
+betaFace    = accFace / wFaceS;
+betaInt     = safeDiv(accInt,  wIntS);
+betaPrev    = safeDiv(accPrev, wPrevS);
+betaCut     = safeDiv(accCut,  wCutS);
+betaCutFace = safeDiv(accCutF, wCutFS);
+betaSacFace = safeDiv(accSacF, wSacFS);
+end
+
+% -------------------------------------------------------------------------
+function [acc, ws] = addKernel(acc, ws, b, w)
+% Add w*b to a running weighted sum, skipping this movie when its kernel is
+% non-finite (cuts/saccades that could not be split by face give NaN there)
+% or carries zero weight -- so one bad movie cannot turn the pooled kernel
+% into NaN, while its other kernels still count.
+if w > 0 && ~isempty(b) && all(isfinite(b(:)))
+    acc = acc + w*b;
+    ws  = ws + w;
+end
+end
+
+% -------------------------------------------------------------------------
+function m = safeDiv(acc, ws)
+% Weighted mean, or NaN(size) when no movie contributed (the figure/save code
+% already treats an all-NaN kernel as "not estimated").
+if ws > 0, m = acc / ws; else, m = nan(size(acc)); end
 end
 
 % -------------------------------------------------------------------------
