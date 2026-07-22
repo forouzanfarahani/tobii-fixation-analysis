@@ -46,11 +46,18 @@ outDir   = 'D:\Data\eyetracking_data\pooled_compare';
 if ~exist(outDir,'dir'), mkdir(outDir); end
 
 applyNotch  = true;
-shanks      = {'A','B','C','E','F'};
-tfrChannels = {'B''1','B''2','C''1', ...      % L hippocampus 100%
-               'B3','B4', ...                  % R hippocampus 96/100%
-               'E''1','E''2','E''3', ...       % entorhinal gradient
-               'F''1','F''2','F''3'};          % parahippocampal
+shanks      = {'A','B','C','E','F'};     % (legacy; not used for target selection)
+
+% ---- TFR / theta target channels ----------------------------------------
+% If tfrChannels is a NON-EMPTY list, those exact channels are used. If it is
+% left EMPTY, the targets are auto-selected for THIS subject from the
+% exportMTLContacts census (…_contacts.csv): all of that subject's MTL contacts
+% EXCEPT the census groups listed in dropGroups. Fusiform (FUS) is dropped for
+% the theta analysis. Labels come back EDF-style (zero-padding stripped).
+tfrChannels   = {};                      % {} = auto from census (drop FUS), or hardcode e.g.
+                                         % {'B''1','B''2','B3','B4','E''1','E''2','D1','D2'}
+mtlCensusFile = 'D:\Data\eyetracking_data\dk_d3_T1-based\MTL_contacts_census_contacts.csv';
+dropGroups    = {'FUS'};                 % census groups excluded from the theta targets
 
 ufWin       = [-0.5 1.0];        % DISPLAY window (what gets saved/plotted), s.
                                  % Asymmetric: -0.5 s pre to +1.0 s post-saccade,
@@ -132,6 +139,16 @@ thetaMask = freqs>=thetaBand(1) & freqs<=thetaBand(2);
 % window stamp in the tag so different windows do not overwrite each other's files
 winTag  = sprintf('w%dto%d', round(ufWin(1)*1000), round(ufWin(2)*1000));
 poolTag = sprintf('b%d_pooled_%s', block, winTag);
+
+% Resolve TFR/theta targets: an explicit tfrChannels list wins; otherwise pull
+% this subject's MTL contacts from the exportMTLContacts census, minus dropGroups.
+if isempty(tfrChannels)
+    tfrChannels = mtlTargetsFromCensus(subID, mtlCensusFile, dropGroups);
+    fprintf('TFR targets auto-selected from MTL census for %s (dropped %s): %d channel(s)\n  %s\n', ...
+        subID, strjoin(dropGroups,'/'), numel(tfrChannels), strjoin(tfrChannels,' '));
+end
+assert(~isempty(tfrChannels), ...
+    'No TFR target channels for %s (census empty after dropping %s?).', subID, strjoin(dropGroups,'/'));
 
 %% ---- PASS 1: per movie, fit GLM, accumulate rERP + corrected TFR --------
 % Accumulators are running sums over movies (rERP) and over trials (TFR),
@@ -729,5 +746,27 @@ EEG = struct('setname','unfold', 'filename','', 'filepath','', ...
     'event',struct('latency',{},'type',{}), 'urevent',struct('latency',{},'type',{}), ...
     'icawinv',[], 'icaweights',[], 'icasphere',[], 'icaact',[], ...
     'epoch',[], 'reject',struct(), 'stats',struct(), 'etc',struct());
+end
+
+%% ========================================================================
+function chans = mtlTargetsFromCensus(subID, censusFile, dropGroups)
+%MTLTARGETSFROMCENSUS  TFR/theta target channels for one subject from the
+%   exportMTLContacts census (…_contacts.csv), excluding the given census
+%   groups (e.g. {'FUS'}). Returns EDF-style labels with zero-padding stripped
+%   (B'01 -> B'1, A01 -> A1) so they match the re-referenced iEEG labels.
+assert(exist(censusFile,'file')==2, ...
+    ['MTL census not found:\n  %s\nRun exportMTLContacts / run_mtl_census first, ' ...
+     'or set tfrChannels explicitly.'], censusFile);
+T = readtable(censusFile, 'TextType','string');
+need = {'subject','contact','group'};
+assert(all(ismember(need, T.Properties.VariableNames)), ...
+    'Census %s is missing a needed column (subject/contact/group).', censusFile);
+subj = string(T.subject);
+% match this subject; census folder names may carry a trailing _N (e.g. NY703_2)
+isSub = subj==string(subID) | startsWith(subj, string(subID)+"_");
+keep  = isSub & ~ismember(string(T.group), string(dropGroups));
+labs  = string(T.contact(keep));
+labs  = regexprep(labs, '(?<=\D)0+(?=\d)', '');    % B'01 -> B'1, A01 -> A1
+chans = cellstr(unique(labs, 'stable'));
 end
 
