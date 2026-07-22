@@ -528,15 +528,22 @@ fprintf('\nFitting Unfold...\n');
     splitCutByFace, splitSaccadeByFace, splitFixationByFace, splitCutByScene);
 
 %% Bootstrap CI (optional) --------------------------------------------------
-bootBand = [];
+% Resamples fixations, cuts AND saccades (with replacement, within movie) and
+% refits, so every face kernel -- fixation, cut and saccade -- gets its own
+% band, not just the fixation one.
+bootBandFace = []; bootBandCut = []; bootBandSac = [];
 if nBoot > 0
     fprintf('Bootstrapping (%d iterations)...\n', nBoot);
-    nCh = numel(channels);
-    bootAll = nan(nBoot, nCh, numel(rerpT));
+    rng(1);                                   % reproducible resamples
+    nCh = numel(channels); nT = numel(rerpT);
+    bootFace = nan(nBoot, nCh, nT);
+    bootCut  = nan(nBoot, nCh, nT);
+    bootSac  = nan(nBoot, nCh, nT);
     for b = 1:nBoot
         if mod(b,20)==0, fprintf('  %d/%d\n', b, nBoot); end
         MVb = MV;
         for mi = 1:numel(MVb)
+            % fixations (with labels + ISI)
             n = numel(MVb(mi).ev.lat);
             pick = randi(n, n, 1);
             [lb, so] = sort(MVb(mi).ev.lat(pick));
@@ -546,18 +553,43 @@ if nBoot > 0
             ii = [NaN; diff(lb)]/MVb(mi).fs;
             ii(isnan(ii)) = median(ii,'omitnan');
             MVb(mi).ev.isiPre = ii;
+            % cuts (latency + face label + category): gives the cut-face
+            % kernel an honest band instead of a zero-width one
+            nc = numel(MVb(mi).cutLat);
+            if nc > 0
+                pc = randi(nc, nc, 1);
+                [cl, sc] = sort(MVb(mi).cutLat(pc));
+                MVb(mi).cutLat = cl;
+                MVb(mi).cutIsF = MVb(mi).cutIsF(pc(sc));
+                if ~isempty(MVb(mi).cutCat)
+                    MVb(mi).cutCat = MVb(mi).cutCat(pc(sc));
+                end
+            end
+            % saccades likewise
+            ns = numel(MVb(mi).sacLat);
+            if ns > 0
+                ps = randi(ns, ns, 1);
+                [sl, ss] = sort(MVb(mi).sacLat(ps));
+                MVb(mi).sacLat = sl;
+                MVb(mi).sacIsF = MVb(mi).sacIsF(ps(ss));
+            end
         end
         try
-            bf = fitUnfoldFace(MVb, channels, fs, ufWin, ridgeLambda, ...
+            [bF,~,~,~,~,bCF,bSF] = fitUnfoldFace(MVb, channels, fs, ufWin, ridgeLambda, ...
                 isiSplineDf, usePrevIsFace, modelCut, modelSaccade, ...
                 splitCutByFace, splitSaccadeByFace, splitFixationByFace, ...
                 splitCutByScene, true);
-            bootAll(b,:,:) = bf;
+            L = min(nT, size(bF,2));
+            bootFace(b,:,1:L) = bF(:,1:L);
+            if ~all(isnan(bCF(:))), bootCut(b,:,1:L) = bCF(:,1:L); end
+            if ~all(isnan(bSF(:))), bootSac(b,:,1:L) = bSF(:,1:L); end
         catch
             % a resample can be degenerate (e.g. all one condition); skip it
         end
     end
-    bootBand = squeeze(prctile(bootAll, [2.5 97.5], 1));   % 2 x chan x time
+    bootBandFace = prctile(bootFace, [2.5 97.5], 1);       % 2 x chan x time
+    if any(~isnan(bootCut(:))), bootBandCut = prctile(bootCut, [2.5 97.5], 1); end
+    if any(~isnan(bootSac(:))), bootBandSac = prctile(bootSac, [2.5 97.5], 1); end
 end
 
 %% Pre-t=0 flatness check ---------------------------------------------------
@@ -592,15 +624,15 @@ fprintf('=====================================================\n\n');
 %% Figure: one row per kernel, one column per channel ----------------------
 % Each kernel has its OWN t=0 (cut onset, saccade onset, fixation onset), so
 % they cannot share a panel. Rows are the cascade stages.
-rows = {}; ttl = {};
+rows = {}; ttl = {}; bands = {};
 if splitCutByFace && any(~isnan(betaCutFace(:)))
-    rows{end+1} = betaCutFace; ttl{end+1} = 'CUT kernel: face - non-face (t=0 at cut)';
+    rows{end+1} = betaCutFace; ttl{end+1} = 'CUT kernel: face - non-face (t=0 at cut)'; bands{end+1} = bootBandCut;
 end
 if splitSaccadeByFace && any(~isnan(betaSacFace(:)))
-    rows{end+1} = betaSacFace; ttl{end+1} = 'SACCADE kernel: face - non-face (t=0 at saccade onset)';
+    rows{end+1} = betaSacFace; ttl{end+1} = 'SACCADE kernel: face - non-face (t=0 at saccade onset)'; bands{end+1} = bootBandSac;
 end
 if splitFixationByFace
-    rows{end+1} = betaFace; ttl{end+1} = 'FIXATION kernel: face - non-face (t=0 at fixation onset)';
+    rows{end+1} = betaFace; ttl{end+1} = 'FIXATION kernel: face - non-face (t=0 at fixation onset)'; bands{end+1} = bootBandFace;
 end
 assert(~isempty(rows), 'No face-split kernel was estimated.');
 
@@ -610,6 +642,13 @@ tl = tiledlayout(nR, nCh, 'TileSpacing','compact','Padding','compact');
 for r = 1:nR
     for kc = 1:nCh
         ax = nexttile(tl); hold(ax,'on');
+        bd = bands{r};
+        if ~isempty(bd)
+            lo = squeeze(bd(1,kc,:))'; hi = squeeze(bd(2,kc,:))';
+            tt = rerpT(1:min(numel(rerpT),numel(lo)));
+            fill(ax, [tt fliplr(tt)], [lo(1:numel(tt)) fliplr(hi(1:numel(tt)))], ...
+                [0.85 0.30 0.20], 'FaceAlpha',0.15, 'EdgeColor','none');
+        end
         plot(ax, rerpT, rows{r}(kc,:), 'Color',[0.85 0.30 0.20], 'LineWidth',1.5);
         xline(ax,0,'k--'); yline(ax,0,'-','Color',[.75 .75 .75]); grid(ax,'on');
         if r == 1
@@ -638,7 +677,7 @@ try, exportgraphics(gcf, png, 'Resolution',150); catch, print(gcf, png, '-dpng')
 fprintf('Figure -> %s\n', png);
 
 outMat = fullfile(outDir, [stem '.mat']);
-save(outMat, 'betaFace','betaInt','betaPrev','betaCut','betaCutFace','betaSacFace','rerpT','bootBand','channels','anatT', ...
+save(outMat, 'betaFace','betaInt','betaPrev','betaCut','betaCutFace','betaSacFace','rerpT','bootBandFace','bootBandCut','bootBandSac','channels','anatT', ...
     'srcLab','referencing','ufWin','ridgeLambda','isiSplineDf','usePrevIsFace', ...
     'modelCut','modelSaccade','cutTypes', ...
     'splitCutByFace','splitSaccadeByFace','splitFixationByFace','splitCutByScene', ...
