@@ -49,6 +49,12 @@ function [fixTable, summary] = categorizeFixationsFace(fixPath, facePath, logPat
 %                  in_movie                  fixation falls within the movie
 %                                            span (false ones excluded from
 %                                            the summary)
+%                  in_movie_area             fixation POSITION is on the movie
+%                                            rectangle (false = letterbox
+%                                            border / off-screen); off-area
+%                                            fixations drop from BOTH
+%                                            conditions -- off-content, not
+%                                            face vs non-face
 %                  face_w, face_h            size (px) of the face box the label
 %                                            is based on (nearest qualifying box)
 %                  n_faces                   # qualifying faces in the frame
@@ -59,7 +65,8 @@ function [fixTable, summary] = categorizeFixationsFace(fixPath, facePath, logPat
 %                                            being < MinFaceSizePx -- drop from
 %                                            BOTH conditions, do not call non-face
 %     summary  : struct with counts/proportions (by count and by time),
-%                including n_ambiguous / prop_ambiguous and mean_face_coverage.
+%                including n_ambiguous / prop_ambiguous, mean_face_coverage,
+%                n_off_movie_area and prop_on_face_in_area.
 
 ip = inputParser;
 ip.addParameter('Margin', 25);
@@ -117,6 +124,7 @@ face_h   = nan(nfix,1);
 n_faces  = nan(nfix,1);          % # qualifying faces in the frame
 face_coverage = nan(nfix,1);     % union face area / movie area for the frame
 excluded_small_face = false(nfix,1);
+in_movie_area = false(nfix,1);   % fixation position on movie content (vs letterbox/off-screen)
 covCache = containers.Map('KeyType','double','ValueType','double');
 
 mid_s = (fx.start_s + fx.end_s)/2;      % fixation temporal midpoint (movie time)
@@ -125,6 +133,7 @@ for i = 1:nfix
     frame(i) = fr;
     if fr < 0 || fr > maxFrame, continue; end
     in_movie(i) = true;
+    in_movie_area(i) = fx.x(i) >= offX && fx.x(i) <= offX+movieW && fx.y(i) >= offY && fx.y(i) <= offY+movieH;
     if ~isKey(frameMap, fr), continue; end   % frame not annotated -> non-face
     boxes = frameMap(fr);                     % Kx4 in movie coords
     if isempty(boxes)                          % annotated, no face -> non-face
@@ -191,11 +200,11 @@ end
 
 fixTable = table(fx.sub_id, fx.exp_id, fx.start_s, fx.dur_ms, ...
     fx.start_tobii_us, fx.end_tobii_us, fx.x, fx.y, frame, ...
-    on_face, dist_to_face_px, ambiguous, in_movie, ...
+    on_face, dist_to_face_px, ambiguous, in_movie, in_movie_area, ...
     face_w, face_h, n_faces, face_coverage, excluded_small_face, ...
     'VariableNames', {'sub_id','exp_id','onset_s','dur_ms', ...
     'start_tobii_us','end_tobii_us','x','y','frame', ...
-    'on_face','dist_to_face_px','ambiguous','in_movie', ...
+    'on_face','dist_to_face_px','ambiguous','in_movie','in_movie_area', ...
     'face_w','face_h','n_faces','face_coverage','excluded_small_face'});
 
 % ---- Summary (over in-movie fixations) -----------------------------------
@@ -214,6 +223,9 @@ summary.n_ambiguous       = sum(fixTable.ambiguous & im);
 summary.prop_ambiguous    = summary.n_ambiguous / max(nIn,1);
 summary.mean_face_coverage= mean(fixTable.face_coverage(im), 'omitnan');  % chance baseline
 summary.n_excluded_small_face = sum(fixTable.excluded_small_face & im);
+summary.n_off_movie_area  = sum(~fixTable.in_movie_area & im);   % valid frame but off the movie content
+imaTmp = im & fixTable.in_movie_area;
+summary.prop_on_face_in_area = sum(fixTable.on_face & imaTmp) / max(sum(imaTmp),1);
 summary.min_face_size_px  = opt.MinFaceSizePx;
 summary.rel_margin        = opt.RelMargin;
 summary.n_faces_parsed    = nBoxes;
@@ -225,6 +237,7 @@ fprintf(['Face categorization: %d in-movie fixations | on-face %d (%.1f%%) | ' .
     nIn, summary.n_on_face, 100*summary.prop_on_face, ...
     100*summary.prop_time_on_face, summary.n_ambiguous, ...
     100*summary.prop_ambiguous, 100*summary.mean_face_coverage, offX, offY);
+fprintf('  off-movie-area: %d (%.1f%%) | on-face within movie area: %.1f%%\n', summary.n_off_movie_area, 100*summary.n_off_movie_area/max(nIn,1), 100*summary.prop_on_face_in_area);
 
 % ---- Save ----------------------------------------------------------------
 [~, stem] = fileparts(fixPath); stem = regexprep(stem, '_fix$', '');
