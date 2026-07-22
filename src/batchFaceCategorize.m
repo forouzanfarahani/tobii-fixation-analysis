@@ -19,12 +19,14 @@ function summary = batchFaceCategorize(fixDir, faceDir, logDir, outDir, varargin
 %     'Overwrite'          false
 %     'Margin'             25
 %     'AmbiguousBufferPx'  25
+%     'MinFaceSizePx'      0     (drop faces smaller than this; min side, px)
+%     'RelMargin'          0     (size-relative margin; see categorizeFixationsFace)
 %     'QCFrames'           1     (fewer per movie in batch to save time)
 %
 %   OUTPUT
 %     summary : one row per movie (file, nFix, nOnFace, propOnFace,
-%               propTimeOnFace, nAmbiguous, status). Written to
-%               <outDir>\batch_face_summary.csv.
+%               propTimeOnFace, nAmbiguous, meanFaceCoverage, status). Written
+%               to <outDir>\batch_face_summary.csv.
 
 ip = inputParser; ip.KeepUnmatched = true;
 ip.addParameter('Overwrite', false);
@@ -45,7 +47,7 @@ fprintf('batchFaceCategorize: %d movie(s) in %s\n', numel(files), fixDir);
 
 n = numel(files);
 [names, status] = deal(strings(n,1));
-[nFix, nOn, pOn, pTime, nAmb] = deal(nan(n,1));
+[nFix, nOn, pOn, pTime, nAmb, pCov] = deal(nan(n,1));
 
 for i = 1:n
     fixPath = fullfile(files(i).folder, files(i).name);
@@ -69,6 +71,7 @@ for i = 1:n
             R = load(outMat, 'summary'); s = R.summary;
             nFix(i)=s.n_fixations; nOn(i)=s.n_on_face; pOn(i)=s.prop_on_face;
             pTime(i)=s.prop_time_on_face; nAmb(i)=s.n_ambiguous;
+            if isfield(s,'mean_face_coverage'), pCov(i)=s.mean_face_coverage; end
         catch, end
         status(i) = "skipped"; fprintf('skipped (done)\n'); continue;
     end
@@ -85,6 +88,7 @@ for i = 1:n
         [~, s] = categorizeFixationsFace(fixPath, facePath, logPath, 'OutDir', outDir, fwd{:});
         nFix(i)=s.n_fixations; nOn(i)=s.n_on_face; pOn(i)=s.prop_on_face;
         pTime(i)=s.prop_time_on_face; nAmb(i)=s.n_ambiguous;
+        if isfield(s,'mean_face_coverage'), pCov(i)=s.mean_face_coverage; end
         status(i) = "ok"; fprintf('ok\n');
     catch ME
         status(i) = "ERROR: " + string(ME.message);
@@ -93,8 +97,8 @@ for i = 1:n
     end
 end
 
-summary = table(names, nFix, nOn, pOn, pTime, nAmb, status, ...
-    'VariableNames', {'file','nFix','nOnFace','propOnFace','propTimeOnFace','nAmbiguous','status'});
+summary = table(names, nFix, nOn, pOn, pTime, nAmb, pCov, status, ...
+    'VariableNames', {'file','nFix','nOnFace','propOnFace','propTimeOnFace','nAmbiguous','meanFaceCoverage','status'});
 writetable(summary, fullfile(outDir, 'batch_face_summary.csv'));
 fprintf('batchFaceCategorize: %d ok, %d skipped, %d errors -> %s\n', ...
     sum(status=="ok"), sum(status=="skipped"), sum(startsWith(status,"ERROR")), ...
