@@ -716,6 +716,8 @@ wFaceS = 0; wIntS = 0; wPrevS = 0; wCutS = 0; wCutFS = 0; wSacFS = 0; rerpT = []
 for mi = 1:numel(MV)
     ev  = MV(mi).ev;
     dat = MV(mi).hga;
+    assert(isequal(MV(mi).channels, channels), ['fitUnfoldFace: movie %d has a ' ...
+        'different channel set from the reference; pooled betas would misalign.'], mi);
 
     if numel(unique(ev.isFace)) < 2
         continue    % a bootstrap resample can lose a condition entirely
