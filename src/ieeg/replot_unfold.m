@@ -25,13 +25,13 @@ tfrChannels= S.tfrChannels;
 chanList   = Rerp.channels;
 rerpT      = Rerp.t(:)';
 nSac       = S.nSacTotal;
-methods    = {'CMR','BIP'};
+methods    = intersect({'CMR','BIP','WM'}, fieldnames(Rerp), 'stable');  % auto: 2- or 3-reference files
 
 % infer sub/pool tag from filename for titles/output names
 [~, stem] = fileparts(matPath);
 tag = erase(stem, '_unfold_compare');     % e.g. NY961_b2_pooled_w-500to1000
 
-cols = struct('CMR',[0 0.45 0.74], 'BIP',[0.85 0.33 0.10]);
+cols = struct('CMR',[0 0.45 0.74], 'BIP',[0.85 0.33 0.10], 'WM',[0.055 0.486 0.525]);
 
 % ---- (a) rERP overlay, length-safe ----
 for t = 1:numel(tfrChannels)

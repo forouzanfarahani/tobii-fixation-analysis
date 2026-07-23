@@ -32,10 +32,11 @@ faceDir  = 'D:\Data\eyetracking_data\face_fix';
 outDir   = 'D:\Data\eyetracking_data\ieeg_hga_face';
 
 %% Settings -----------------------------------------------------------------
-subID       = 'NY945';
+subID       = 'NY950';
 block       = 2;
-movies      = [1 2 3];            % POOL these movies (vector)
-referencing = 'bipolar';          % 'monopolar' | 'median' (CMR) | 'bipolar' | 'laplacian'
+movies      = [1 2 3];            % POOL these movies (vector)        
+referencing = 'wmref';     %  'monopolar' | 'median' (CMR) | 'bipolar' | 'laplacian'
+wmRefMap    = {};          % {shank, WMcontact}; auto-built from coordFile if left empty
 applyNotch  = true;
 closeFigures= true;
 
@@ -69,7 +70,7 @@ minTrials   = 10;
 
 taskDir = fullfile(baseDir, subID, 'tasks', sprintf('%s_FilmFest_Block%d-ECoG', subID, block));
 if ~exist(outDir,'dir'), mkdir(outDir); end
-poolTag = sprintf('b%d_m%s', block, strjoin(string(movies),'-'));
+poolTag = sprintf('b%d_m%s_%s', block, strjoin(string(movies),'-'), referencing);
 
 %% ---- PASS 1: per movie, epoch + normalize within movie, pool epochs -----
 FACE = {}; NON = {};                 % per-channel pooled epochs (nTrials x nTime)
@@ -95,7 +96,7 @@ for mi = 1:numel(movies)
 
     D = ieeg_common(edfPath, startSec, endSec, 'PadSec', 1, 'ApplyNotch', applyNotch);
     fs = D.fs;
-    [data, labels] = ieeg_reref(D.data, D.labels, referencing);
+    [data, labels] = ieeg_reref(D.data, D.labels, referencing, wmRefMap);
 
     % --- contact selection: once on the first movie, then reused ---
     if isempty(channels)

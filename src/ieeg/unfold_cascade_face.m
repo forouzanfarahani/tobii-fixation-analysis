@@ -63,14 +63,14 @@ cutDir   = 'D:\Data\Scene Cuts';                  % updated_block_<B>_movie_<M>.
 outDir   = 'D:\Data\eyetracking_data\ieeg_hga_unfold_face';
 
 %% Settings -----------------------------------------------------------------
-subID       = 'NY945';
+subID       = 'NY950';
 block       = 2;
 movies      = [1 2 3];                  % vector to pool once more movies are labelled
-referencing = 'bipolar';          % the saccade control showed CMR is
-                                  % artifact-dominated at t=0 for HGA
+referencing = 'wmref';     %  'monopolar' | 'median' (CMR) | 'bipolar' | 'laplacian'
+wmRefMap    = {};          % {shank, WMcontact}; auto-built from coordFile if left empty
 applyNotch  = true;
 
-anatTargets    = {'HPC','AMY','PHG','ENT'};
+anatTargets    = {'HPC','AMY','PHG','ENT','FUS'};
 anatPctThr     = 50;
 anatRequireTop = true;
 anatHemi       = 'both';
@@ -247,7 +247,10 @@ for mi = 1:numel(movies)
     padSec = max(1, max(abs(ufWin)) + 0.5);
     D  = ieeg_common(edfPath, startSec, endSec, 'PadSec', padSec, 'ApplyNotch', applyNotch);
     fs = D.fs;
-    [data, labels] = ieeg_reref(D.data, D.labels, referencing);
+    if strcmpi(referencing,'wmref') && isempty(wmRefMap)
+        wmRefMap = buildWmRefMap(coordFile, 'Labels', D.labels);
+    end
+    [data, labels] = ieeg_reref(D.data, D.labels, referencing, wmRefMap);
 
     [wantRaw, anatT] = selectContactsByAnatomy(coordFile, anatTargets, ...
         'PctThreshold', anatPctThr, 'RequireTop', anatRequireTop, ...
@@ -676,8 +679,8 @@ if usePrevIsFace, prevTag = '_prev'; else, prevTag = ''; end
 if modelCut,     prevTag = [prevTag '_cut']; end
 if modelSaccade, prevTag = [prevTag '_sac']; end
 if splitCutByScene && modelCut, prevTag = [prevTag '_scene']; end
-stem = sprintf('%s_b%d_m%s_cascade_%s%s', ...
-    subID, block, strjoin(string(movies),'-'), splTag, prevTag);
+stem = sprintf('%s_b%d_m%s_cascade_%s%s_%s', ...
+    subID, block, strjoin(string(movies),'-'), splTag, prevTag, referencing);
 
 png = fullfile(outDir, [stem '.png']);
 try, exportgraphics(gcf, png, 'Resolution',150); catch, print(gcf, png, '-dpng'); end

@@ -46,7 +46,6 @@ outDir   = 'D:\Data\eyetracking_data\pooled_compare';
 if ~exist(outDir,'dir'), mkdir(outDir); end
 
 applyNotch  = true;
-shanks      = {'A','B','C','E','F'};     % (legacy; not used for target selection)
 
 % ---- TFR / theta target channels ----------------------------------------
 % If tfrChannels is a NON-EMPTY list, those exact channels are used. If it is
@@ -57,6 +56,7 @@ shanks      = {'A','B','C','E','F'};     % (legacy; not used for target selectio
 tfrChannels   = {};                      % {} = auto from census (drop FUS), or hardcode e.g.
                                          % {'B''1','B''2','B3','B4','E''1','E''2','D1','D2'}
 mtlCensusFile = 'D:\Data\eyetracking_data\dk_d3_T1-based\MTL_contacts_census_contacts.csv';
+coordFile     = fullfile('D:\Data\eyetracking_data\dk_d3_T1-based', subID, 'coordinates.csv');  % per-subject anatomy, for WM referencing
 dropGroups    = {'FUS'};                 % census groups excluded from the theta targets
 
 ufWin       = [-0.5 1.0];        % DISPLAY window (what gets saved/plotted), s.
@@ -86,7 +86,7 @@ tfrCycles   = 5;                 % keep at 5: comparable to gated pipeline + pri
                                  % on the low band specifically, drop to 3 cycles
                                  % (trades frequency precision for time precision).
 baselineWin = [-0.4 -0.1];       % for TFR z-scoring, inside the pre-saccade span
-methods     = {'CMR','BIP'};
+methods     = {'CMR','BIP','WM'};
 
 % ---- rERP rescue (regularized deconvolution) ---------------------------
 % The raw rERP rings across the whole window (incl. pre-saccade) because
@@ -160,7 +160,7 @@ tt = [];  % epoch time vector, set on first movie
 for mv = moviesToPool
     L = fitOneMovieUnfold(subID, block, mv, taskDir, timesDir, fixDir, ...
         methods, ufWin, tfrPad, freqs, thetaMask, tfrCycles, baselineWin, tfrChannels, applyNotch, ...
-        useRescue, ridgeLambda, isiSplineDf, saccadeOnsetShiftEyeSamples, eyeTrackerFsHz);
+        useRescue, ridgeLambda, isiSplineDf, saccadeOnsetShiftEyeSamples, eyeTrackerFsHz, coordFile);
     if isempty(L), continue; end
     nMovies = nMovies + 1;
     if isempty(tt), tt = L.tt; chanList = L.chanList; rerpT = L.rerpT; end
@@ -244,7 +244,7 @@ end
 %% ========================================================================
 function L = fitOneMovieUnfold(subID, block, movieNum, taskDir, timesDir, fixDir, ...
     methods, ufWin, tfrPad, freqs, thetaMask, tfrCycles, baselineWin, tfrChannels, applyNotch, ...
-    useRescue, ridgeLambda, isiSplineDf, saccadeOnsetShiftEyeSamples, eyeTrackerFsHz)
+    useRescue, ridgeLambda, isiSplineDf, saccadeOnsetShiftEyeSamples, eyeTrackerFsHz, coordFile)
 L = [];
 if nargin < 19 || isempty(saccadeOnsetShiftEyeSamples), saccadeOnsetShiftEyeSamples = 0; end
 if nargin < 20 || isempty(eyeTrackerFsHz),              eyeTrackerFsHz = 120;           end
@@ -308,6 +308,11 @@ L = struct(); L.fs=fs; L.tt=tt; L.chanList=chanList; L.nSac=numel(sacSamp);
 L.movieNum = movieNum; L.rerpT = [];   % set below from uf_condense
 
 MM = {'CMR', datCMR, labCMR; 'BIP', datBIP, labBIP};
+if ismember('WM', methods)
+    wmRefMap = buildWmRefMap(coordFile, 'Labels', D.labels, 'Verbose', false);
+    [datWM, labWM] = ieeg_reref(D.data, D.labels, 'wmref', wmRefMap);
+    MM = [MM; {'WM', datWM, labWM}];
+end
 for m = 1:size(MM,1)
     nm = MM{m,1}; dat = MM{m,2}; lab = MM{m,3};
 
@@ -621,7 +626,7 @@ end
 %% ========================================================================
 function plotResults(R, methods, chanList, tfrChannels, rerpT, tt, freqs, thetaBand, subID, poolTag, nSac, outDir)
 % (a) rERP per target: broadband (top) + theta-filtered (bottom), CMR vs BIP
-cols = struct('CMR',[0 0.45 0.74], 'BIP',[0.85 0.33 0.10]);
+cols = struct('CMR',[0 0.45 0.74], 'BIP',[0.85 0.33 0.10], 'WM',[0.055 0.486 0.525]);
 fsRerp = 1/median(diff(rerpT));                 % rERP sampling rate for filtering
 for t = 1:numel(tfrChannels)
     ch = tfrChannels{t};
