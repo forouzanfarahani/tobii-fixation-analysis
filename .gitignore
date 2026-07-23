@@ -20,3 +20,4 @@ Thumbs.db
 .idea/
 
 _to_delete/
+src/ieeg/make_figrues/*.png
