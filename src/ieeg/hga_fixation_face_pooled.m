@@ -32,7 +32,7 @@ faceDir  = 'D:\Data\eyetracking_data\face_fix';
 outDir   = 'D:\Data\eyetracking_data\ieeg_hga_face';
 
 %% Settings -----------------------------------------------------------------
-subID       = 'NY950';
+subID       = 'NY960';
 block       = 2;
 movies      = [1 2 3];            % POOL these movies (vector)        
 referencing = 'wmref';     %  'monopolar' | 'median' (CMR) | 'bipolar' | 'laplacian'
@@ -62,15 +62,19 @@ baselineMode= 'pooled';           % within-movie pooled baseline (see header)
 % --- fixation selection ---------------------------------------------------
 ambiguousMode  = 'face';          % 'exclude' | 'face' | 'nonface'
 requireInMovie = true;            % drop out-of-movie (time) AND off-image (in_movie_area) fixations
+epochMode      = 'dwell';      % 'fixation' | 'dwell' : lock HGA to fixation onset, or to gaze-bout (dwell) onset
+dwellRadiusPx  = 120;             % max gaze shift between fixations kept in one dwell
+dwellMaxGapMs  = 150;             % max inter-fixation gap kept in one dwell
 
 % --- stats ----------------------------------------------------------------
 nPerm       = 1000;
 clusterAlpha= 0.05;
 minTrials   = 10;
 
-taskDir = fullfile(baseDir, subID, 'tasks', sprintf('%s_FilmFest_Block%d-ECoG', subID, block));
+%taskDir = fullfile(baseDir, subID, 'tasks', sprintf('%s_FilmFest_Block%d-ECoG', subID, block));
+taskDir = fullfile(baseDir, subID, 'tasks', sprintf('%s_FilmFest_Block1-ECoG', subID));
 if ~exist(outDir,'dir'), mkdir(outDir); end
-poolTag = sprintf('b%d_m%s_%s', block, strjoin(string(movies),'-'), referencing);
+poolTag = sprintf('b%d_m%s_%s_%s', block, strjoin(string(movies),'-'), referencing, epochMode);
 
 %% ---- PASS 1: per movie, epoch + normalize within movie, pool epochs -----
 FACE = {}; NON = {};                 % per-channel pooled epochs (nTrials x nTime)
@@ -85,7 +89,8 @@ for mi = 1:numel(movies)
     [startSec, endSec, info] = loadMovieWindow(timesDir, subID, block, movieNum);
     fprintf('window [%.1f, %.1f] s (%.1f s)\n', startSec, endSec, info.durationSec);
 
-    edfName = sprintf('%s_FilmFest_Block%d.EDF', subID, block);
+    %edfName = sprintf('%s_FilmFest_Block%d.EDF', subID, block);
+    edfName = sprintf('%s_FilmFest_Block1&2.EDF', subID);
     edfPath = fullfile(taskDir, edfName);
     if exist(edfPath,'file') ~= 2
         hits = dir(fullfile(taskDir, '**', edfName));
@@ -96,6 +101,9 @@ for mi = 1:numel(movies)
 
     D = ieeg_common(edfPath, startSec, endSec, 'PadSec', 1, 'ApplyNotch', applyNotch);
     fs = D.fs;
+    if strcmpi(referencing,'wmref') && isempty(wmRefMap)
+        wmRefMap = buildWmRefMap(coordFile, 'Labels', D.labels, 'Verbose', false);
+    end
     [data, labels] = ieeg_reref(D.data, D.labels, referencing, wmRefMap);
 
     % --- contact selection: once on the first movie, then reused ---
@@ -142,9 +150,30 @@ for mi = 1:numel(movies)
     onsetTobiiUs = median(double(F.start_tobii_us) - F.onset_s*1e6);
     edfSec = tobiiToEDF(double(F.start_tobii_us), startSec, onsetTobiiUs, fs);
     locIdx = round((edfSec - D.t(1)) * fs) + 1;
-    faceIdx = locIdx(keepF & onFace);
-    nonIdx  = locIdx(keepF & ~onFace);
-    fprintf('fixations: %d on-face, %d non-face\n', numel(faceIdx), numel(nonIdx));
+    if strcmpi(epochMode,'dwell')
+        % group consecutive same-condition, spatially-close fixations into a
+        % gaze bout; the event is the FIRST fixation onset of the bout.
+        kk = find(keepF); [~,so] = sort(locIdx(kk)); kk = kk(so);
+        on = locIdx(kk); du = round(double(F.dur_ms(kk))/1000*fs); lab = double(onFace(kk));
+        xx = double(F.x(kk)); yy = double(F.y(kk));
+        maxGapS = round(dwellMaxGapMs/1000*fs);
+        faceIdx = []; nonIdx = []; i0 = 1; nkk = numel(kk);
+        while i0 <= nkk
+            j = i0;
+            while j+1 <= nkk
+                gap = on(j+1) - (on(j)+du(j));
+                near = hypot(xx(j+1)-xx(j), yy(j+1)-yy(j)) <= dwellRadiusPx;
+                if lab(j+1)==lab(i0) && near && gap>=0 && gap<=maxGapS, j=j+1; else, break; end
+            end
+            if lab(i0)==1, faceIdx(end+1,1)=on(i0); else, nonIdx(end+1,1)=on(i0); end %#ok<AGROW>
+            i0 = j+1;
+        end
+        fprintf('dwells: %d face, %d non (from %d fixations)\n', numel(faceIdx), numel(nonIdx), nkk);
+    else
+        faceIdx = locIdx(keepF & onFace);
+        nonIdx  = locIdx(keepF & ~onFace);
+        fprintf('fixations: %d on-face, %d non-face\n', numel(faceIdx), numel(nonIdx));
+    end
     perMovie(mi) = struct('movie',movieNum,'nFace',numel(faceIdx),'nNon',numel(nonIdx));
 
     % --- HGA + epoch per channel, append to the pooled set ---

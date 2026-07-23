@@ -40,6 +40,9 @@ if nargin < 3, moviesToPool = [1 2 3 4 5]; end
 %% ---- config (mirror compare_reref_theta_pooled.m) -----------------------
 taskDir  = sprintf(['\\\\research-cifs.nyumc.org\\Research\\liua05lab\\liua05labspace\\' ...
     'R01_Naturalistic_learning\\%s\\tasks\\%s_FilmFest_Block%d-ECoG'], subID, subID, block);
+% taskDir  = sprintf(['\\\\research-cifs.nyumc.org\\Research\\liua05lab\\liua05labspace\\' ...
+%     'R01_Naturalistic_learning\\%s\\tasks\\%s_FilmFest_Block1-ECoG'], subID, subID);
+
 timesDir = 'D:\Data\eyetracking_data\natus_triggers';
 fixDir   = 'D:\Data\eyetracking_data\sac_fix';
 outDir   = 'D:\Data\eyetracking_data\pooled_compare';
@@ -57,7 +60,7 @@ tfrChannels   = {};                      % {} = auto from census (drop FUS), or 
                                          % {'B''1','B''2','B3','B4','E''1','E''2','D1','D2'}
 mtlCensusFile = 'D:\Data\eyetracking_data\dk_d3_T1-based\MTL_contacts_census_contacts.csv';
 coordFile     = fullfile('D:\Data\eyetracking_data\dk_d3_T1-based', subID, 'coordinates.csv');  % per-subject anatomy, for WM referencing
-dropGroups    = {'FUS'};                 % census groups excluded from the theta targets
+dropGroups    = {''};                 % census groups excluded from the theta targets
 
 ufWin       = [-0.5 1.0];        % DISPLAY window (what gets saved/plotted), s.
                                  % Asymmetric: -0.5 s pre to +1.0 s post-saccade,
@@ -250,6 +253,7 @@ if nargin < 19 || isempty(saccadeOnsetShiftEyeSamples), saccadeOnsetShiftEyeSamp
 if nargin < 20 || isempty(eyeTrackerFsHz),              eyeTrackerFsHz = 120;           end
 [startSec, endSec] = loadMovieWindow(timesDir, subID, block, movieNum);
 edfPath = fullfile(taskDir, sprintf('%s_FilmFest_Block%d.EDF', subID, block));
+% edfPath = fullfile(taskDir, sprintf('%s_FilmFest_Block1&2.EDF', subID));
 if exist(edfPath,'file')~=2
     hits = dir(fullfile(taskDir,'**','*.EDF')); if isempty(hits), return; end
     edfPath = fullfile(hits(1).folder, hits(1).name);

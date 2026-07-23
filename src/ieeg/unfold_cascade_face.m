@@ -63,7 +63,7 @@ cutDir   = 'D:\Data\Scene Cuts';                  % updated_block_<B>_movie_<M>.
 outDir   = 'D:\Data\eyetracking_data\ieeg_hga_unfold_face';
 
 %% Settings -----------------------------------------------------------------
-subID       = 'NY950';
+subID       = 'NY960';
 block       = 2;
 movies      = [1 2 3];                  % vector to pool once more movies are labelled
 referencing = 'wmref';     %  'monopolar' | 'median' (CMR) | 'bipolar' | 'laplacian'
@@ -219,7 +219,8 @@ if ~exist(outDir,'dir'), mkdir(outDir); end
 %% ==========================================================================
 %  Per-movie: load, HGA, fixation events
 %  =========================================================================
-taskDir = fullfile(baseDir, subID, 'tasks', sprintf('%s_FilmFest_Block%d-ECoG', subID, block));
+%taskDir = fullfile(baseDir, subID, 'tasks', sprintf('%s_FilmFest_Block%d-ECoG', subID, block));
+taskDir = fullfile(baseDir, subID, 'tasks', sprintf('%s_FilmFest_Block1-ECoG', subID));
 coordFile = fullfile(baseDir, subID, 'anatomy', 'coordinates.xlsx');
 
 MV = struct('movieNum',{},'hga',{},'ev',{},'cutLat',{},'cutIsF',{},'cutCat',{}, ...
@@ -233,7 +234,8 @@ for mi = 1:numel(movies)
     [startSec, endSec, mInfo] = loadMovieWindow(timesDir, subID, block, movieNum);
     fprintf('window [%.1f, %.1f] s (%.1f s)\n', startSec, endSec, mInfo.durationSec);
 
-    edfName = sprintf('%s_FilmFest_Block%d.EDF', subID, block);
+    %edfName = sprintf('%s_FilmFest_Block%d.EDF', subID, block);
+    edfName = sprintf('%s_FilmFest_Block1&2.EDF', subID);
     edfPath = fullfile(taskDir, edfName);
     if exist(edfPath,'file') ~= 2
         hits = dir(fullfile(taskDir, '**', edfName));

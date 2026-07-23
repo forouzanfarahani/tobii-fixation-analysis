@@ -48,7 +48,7 @@ outDir   = 'D:\Data\eyetracking_data\ieeg_hga_face';
 %% Settings -----------------------------------------------------------------
 subID       = 'NY961';
 block       = 2;
-movieNum    = 2;
+movieNum    = [1 2 3];
 referencing = 'bipolar';              % 'monopolar' | 'median' (CMR) | 'bipolar' | 'laplacian'
                                      % CMR is primary per the reference-scheme
                                      % decision in NY961_saccade_theta_HANDOFF.

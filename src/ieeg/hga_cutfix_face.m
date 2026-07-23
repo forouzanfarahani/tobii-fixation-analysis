@@ -57,14 +57,14 @@ cutDir   = 'D:\Data\Scene Cuts';   % updated_block_<B>_movie_<M>.csv
 outDir   = 'D:\Data\eyetracking_data\ieeg_hga_cutfix';
 
 %% Settings -----------------------------------------------------------------
-subID       = 'NY961';
+subID       = 'NY946';
 block       = 2;
-movies      = [1 2 3];
+movies      = [1 2 3 4 5];
 referencing = 'bipolar';
 applyNotch  = true;
 
 anatTargets    = {'HPC','AMY','PHG','ENT'};
-anatPctThr     = 50;
+anatPctThr     = 60;
 anatRequireTop = true;
 anatHemi       = 'both';
 
@@ -76,10 +76,10 @@ anatHemi       = 'both';
 %     hard cuts only        106
 %     + shot >= 1.0 s        87
 %     + scene change only    35   <- probably too few
-cutTypes      = {'cut'};          % {} = accept all. Fades and zooms are not
+cutTypes = {'cut','zoom in','zoom out'};          % {} = accept all. Fades and zooms are not
                                   % instantaneous onsets, so 'cut' only is the
                                   % principled choice.
-sceneCatOnly  = {};               % {'scene change'} restricts to full scene
+sceneCatOnly  = {'continuity cut'};               % {'scene change'} restricts to full scene
                                   % changes (a bigger perceptual reset than a
                                   % continuity cut within one scene). Costs
                                   % ~60% of the remaining trials. Empty =
@@ -118,8 +118,8 @@ requireSingleSaccade = false;  % true = keep only trials where exactly ONE
                         % run with false first to see the cost.
 
 % --- epoching -------------------------------------------------------------
-epochWin    = [-0.3 0.6];
-baseWin     = [-0.3 -0.05];   % NOTE: with cut-selected trials this window
+epochWin    = [-0.5 1.2];
+baseWin     = [-0.5 -0.2];   % NOTE: with cut-selected trials this window
                               % falls near the cut itself, so it is not a
                               % neutral pre-stimulus period. It is a COMMON
                               % reference across both conditions, which is
@@ -127,8 +127,8 @@ baseWin     = [-0.3 -0.05];   % NOTE: with cut-selected trials this window
                               % absolute level as meaningful.
 
 % --- HGA ------------------------------------------------------------------
-hgaFreqs    = 70:10:150;
-filterDur   = 0.15;
+hgaFreqs  = 70:10:150;   
+filterDur = 0.15;        
 bandNorm    = 'logz';
 
 % --- fixation labels ------------------------------------------------------
@@ -168,13 +168,14 @@ for mi = 1:numel(movies)
     fprintf('window [%.1f, %.1f] s (%.1f s)\n', startSec, endSec, mInfo.durationSec);
 
     edfName = sprintf('%s_FilmFest_Block%d.EDF', subID, block);
-    edfPath = fullfile(taskDir, edfName);
-    if exist(edfPath,'file') ~= 2
-        hits = dir(fullfile(taskDir, '**', edfName));
-        if isempty(hits), hits = dir(fullfile(taskDir, '**', '*.EDF')); end
-        assert(~isempty(hits), 'EDF not found: %s', edfName);
-        edfPath = fullfile(hits(1).folder, hits(1).name);
-    end
+    % edfPath = fullfile(taskDir, edfName);
+    edfPath = '\\research-cifs.nyumc.org\Research\liua05lab\liua05labspace\R01_Naturalistic_learning\NY946\tasks\NY946_FilmFest_BLOCK1-ECoG\NY946_FilmFest_Block1&2.EDF';
+    % if exist(edfPath,'file') ~= 2
+    %     hits = dir(fullfile(taskDir, '**', edfName));
+    %     if isempty(hits), hits = dir(fullfile(taskDir, '**', '*.EDF')); end
+    %     assert(~isempty(hits), 'EDF not found: %s', edfName);
+    %     edfPath = fullfile(hits(1).folder, hits(1).name);
+    % end
 
     D  = ieeg_common(edfPath, startSec, endSec, 'PadSec', 1, 'ApplyNotch', applyNotch);
     fs = D.fs;
