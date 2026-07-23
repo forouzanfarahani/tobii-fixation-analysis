@@ -18,3 +18,5 @@ octave-workspace
 Thumbs.db
 .vscode/
 .idea/
+
+_to_delete/
