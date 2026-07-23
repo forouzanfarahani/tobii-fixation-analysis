@@ -63,7 +63,7 @@ cutDir   = 'D:\Data\Scene Cuts';                  % updated_block_<B>_movie_<M>.
 outDir   = 'D:\Data\eyetracking_data\ieeg_hga_unfold_face';
 
 %% Settings -----------------------------------------------------------------
-subID       = 'NY950';
+subID       = 'NY945';
 block       = 2;
 movies      = [1 2 3];                  % vector to pool once more movies are labelled
 referencing = 'bipolar';          % the saccade control showed CMR is
@@ -132,7 +132,7 @@ minCutToSac  = 0.08;    % s. Saccades sooner than this were programmed before
 maxSacToFix  = 0.20;    % s. Longest saccade-to-fixation gap accepted as that
                         % saccade's landing fixation.
 
-splitCutByScene = false;  % model scene changes and continuity cuts as TWO
+splitCutByScene = true;  % model scene changes and continuity cuts as TWO
                          % separate cut kernels instead of one.
                          %
                          % WHY. A scene change is a bigger perceptual reset
@@ -301,8 +301,15 @@ for mi = 1:numel(movies)
         case 'nonface', onFace(amb) = false;
         otherwise, error('ambiguousMode must be exclude, face, or nonface.');
     end
-    if requireInMovie && ismember('in_movie', F.Properties.VariableNames)
+    if requireInMovie
+        assert(ismember('in_movie', F.Properties.VariableNames), ...
+            'requireInMovie is set but %s has no in_movie column.', facePath);
         keepF = keepF & logical(F.in_movie);
+        % Also drop fixations off the movie image (letterbox bars / off-screen);
+        % present only in _face.csv from the current categorizeFixationsFace.
+        if ismember('in_movie_area', F.Properties.VariableNames)
+            keepF = keepF & logical(F.in_movie_area);
+        end
     end
 
     tStartUs = double(F.start_tobii_us);

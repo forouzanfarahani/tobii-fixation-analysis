@@ -174,8 +174,16 @@ switch lower(ambiguousMode)
 end
 nAmb = sum(amb);
 
-if requireInMovie && ismember('in_movie', F.Properties.VariableNames)
+if requireInMovie
+    assert(ismember('in_movie', F.Properties.VariableNames), ...
+        'requireInMovie is set but %s has no in_movie column.', facePath);
     keepF = keepF & logical(F.in_movie);
+    % Also drop fixations off the movie image (letterbox bars / off-screen).
+    % Present only in _face.csv from the current categorizeFixationsFace; older
+    % files without the column fall back to the in_movie (time) filter alone.
+    if ismember('in_movie_area', F.Properties.VariableNames)
+        keepF = keepF & logical(F.in_movie_area);
+    end
 end
 
 % movie-onset anchor from the face table: tobii_ts(1) == startSec (EDF)
