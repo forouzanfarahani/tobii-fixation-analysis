@@ -132,7 +132,7 @@ minCutToSac  = 0.08;    % s. Saccades sooner than this were programmed before
 maxSacToFix  = 0.20;    % s. Longest saccade-to-fixation gap accepted as that
                         % saccade's landing fixation.
 
-splitCutByScene = true;  % model scene changes and continuity cuts as TWO
+splitCutByScene = false;  % model scene changes and continuity cuts as TWO
                          % separate cut kernels instead of one.
                          %
                          % WHY. A scene change is a bigger perceptual reset
@@ -326,6 +326,8 @@ for mi = 1:numel(movies)
     % fixation, which can be several fixations back; the brain responded to
     % whatever actually preceded, whether or not we analyze that trial.
     prevIsFace = [false; onFace(1:end-1)];
+    sacDx = [NaN; diff(double(F.x))];   % incoming saccade horizontal component (F is time-sorted); sign=left/right
+    sacDy = [NaN; diff(double(F.y))]; sacAmp = hypot(sacDx, sacDy);   % incoming saccade amplitude (px)
     prevGapSec = [Inf;  diff(tStartUs)/1e6];
     % A very long gap means a blink or tracking loss, so the preceding
     % fixation is too far back to be carrying over. Code those as 0 rather
@@ -344,11 +346,14 @@ for mi = 1:numel(movies)
     lat  = locIdx(keepF);
     isFc = onFace(keepF);
     pFc  = prevIsFace(keepF);
+    sacL = double(sacDx(keepF) < 0);    % 1 leftward incoming saccade, 0 rightward (first fixation -> 0)
+    sacA = sacAmp(keepF);               % incoming saccade amplitude per kept fixation
 
     % isiPre on the KEPT events, in seconds
-    [lat, so] = sort(lat(:)); isFc = isFc(so); pFc = pFc(so);
+    [lat, so] = sort(lat(:)); isFc = isFc(so); pFc = pFc(so); sacL = sacL(so); sacA = sacA(so);
     isiPre = [NaN; diff(lat)]/fs;
     isiPre(isnan(isiPre)) = median(isiPre, 'omitnan');
+    sacA(isnan(sacA)) = median(sacA, 'omitnan');   % first fixation has no incoming saccade
 
     fprintf('fixations: %d on-face, %d non-face (prev-face: %d)\n', ...
         sum(isFc), sum(~isFc), sum(pFc));
@@ -499,7 +504,7 @@ for mi = 1:numel(movies)
     end
 
     MV(end+1) = struct('movieNum',movieNum,'hga',HGA, ...
-        'ev',struct('lat',lat,'isFace',isFc,'prevIsFace',pFc,'isiPre',isiPre), ...
+        'ev',struct('lat',lat,'isFace',isFc,'prevIsFace',pFc,'isiPre',isiPre,'sacLeft',sacL,'sacAmp',sacA), ...
         'cutLat',cutLat,'cutIsF',cutIsF,'cutCat',{cutCat}, ...
         'sacLat',sacLat,'sacIsF',sacIsF, ...
         'fs',fs,'channels',{channels},'anatT',anatT,'srcLab',{srcLab}); %#ok<SAGROW>
@@ -534,7 +539,7 @@ end
 %  Fit
 %  =========================================================================
 fprintf('\nFitting Unfold...\n');
-[betaFace, betaInt, rerpT, betaPrev, betaCut, betaCutFace, betaSacFace] = ...
+[betaFace, betaInt, rerpT, betaPrev, betaCut, betaCutFace, betaSacFace, betaSacL] = ...
     fitUnfoldFace(MV, channels, fs, ufWin, ...
     ridgeLambda, isiSplineDf, usePrevIsFace, modelCut, modelSaccade, ...
     splitCutByFace, splitSaccadeByFace, splitFixationByFace, splitCutByScene);
@@ -562,6 +567,8 @@ if nBoot > 0
             MVb(mi).ev.lat        = lb;
             MVb(mi).ev.isFace     = MVb(mi).ev.isFace(pick(so));
             MVb(mi).ev.prevIsFace = MVb(mi).ev.prevIsFace(pick(so));
+            MVb(mi).ev.sacLeft    = MVb(mi).ev.sacLeft(pick(so));
+            MVb(mi).ev.sacAmp     = MVb(mi).ev.sacAmp(pick(so));
             ii = [NaN; diff(lb)]/MVb(mi).fs;
             ii(isnan(ii)) = median(ii,'omitnan');
             MVb(mi).ev.isiPre = ii;
@@ -646,6 +653,9 @@ end
 if splitFixationByFace
     rows{end+1} = betaFace; ttl{end+1} = 'FIXATION kernel: face - non-face (t=0 at fixation onset)'; bands{end+1} = bootBandFace;
 end
+if exist('betaSacL','var') && any(~isnan(betaSacL(:)))
+    rows{end+1} = betaSacL; ttl{end+1} = 'FIXATION kernel: leftward - rightward incoming saccade'; bands{end+1} = [];
+end
 assert(~isempty(rows), 'No face-split kernel was estimated.');
 
 nCh = numel(channels); nR = numel(rows);
@@ -689,7 +699,7 @@ try, exportgraphics(gcf, png, 'Resolution',150); catch, print(gcf, png, '-dpng')
 fprintf('Figure -> %s\n', png);
 
 outMat = fullfile(outDir, [stem '.mat']);
-save(outMat, 'betaFace','betaInt','betaPrev','betaCut','betaCutFace','betaSacFace','rerpT','bootBandFace','bootBandCut','bootBandSac','channels','anatT', ...
+save(outMat, 'betaFace','betaInt','betaPrev','betaCut','betaCutFace','betaSacFace','betaSacL','rerpT','bootBandFace','bootBandCut','bootBandSac','channels','anatT', ...
     'srcLab','referencing','ufWin','ridgeLambda','isiSplineDf','usePrevIsFace', ...
     'modelCut','modelSaccade','cutTypes', ...
     'splitCutByFace','splitSaccadeByFace','splitFixationByFace','splitCutByScene', ...
@@ -708,7 +718,7 @@ else
 end
 end
 
-function [betaFace, betaInt, rerpT, betaPrev, betaCut, betaCutFace, betaSacFace] = fitUnfoldFace(MV, channels, fs, ufWin, ...
+function [betaFace, betaInt, rerpT, betaPrev, betaCut, betaCutFace, betaSacFace, betaSacL] = fitUnfoldFace(MV, channels, fs, ufWin, ...
     ridgeLambda, isiSplineDf, usePrevIsFace, modelCut, modelSaccade, ...
     splitCutByFace, splitSaccadeByFace, splitFixationByFace, splitCutByScene, quiet)
 % Fit per movie, then average betas across movies weighted by trial count.
@@ -722,8 +732,8 @@ if nargin < 13 || isempty(splitCutByScene), splitCutByScene = false; end
 if nargin < 14, quiet = false; end
 nCh = numel(channels);
 
-accFace = []; accInt = []; accPrev = []; accCut = []; accCutF = []; accSacF = [];
-wFaceS = 0; wIntS = 0; wPrevS = 0; wCutS = 0; wCutFS = 0; wSacFS = 0; rerpT = [];
+accFace = []; accInt = []; accPrev = []; accCut = []; accCutF = []; accSacF = []; accSacL = [];
+wFaceS = 0; wIntS = 0; wPrevS = 0; wCutS = 0; wCutFS = 0; wSacFS = 0; wSacLS = 0; rerpT = [];
 
 for mi = 1:numel(MV)
     ev  = MV(mi).ev;
@@ -758,6 +768,8 @@ for mi = 1:numel(MV)
     for e = 1:nEv
         evs(e).isFace = double(ev.isFace(e));
         evs(e).isiPre = ev.isiPre(e);
+        evs(e).sacLeft = double(ev.sacLeft(e));
+        evs(e).sacAmp  = ev.sacAmp(e);
         if usePrevIsFace
             evs(e).prevIsFace = double(ev.prevIsFace(e));
         end
@@ -793,6 +805,8 @@ for mi = 1:numel(MV)
         [ce.isFace] = deal(NaN); [ce.isiPre] = deal(NaN);
         if usePrevIsFace, [ce.prevIsFace] = deal(NaN); end
         [ce.cutFace] = deal(NaN); [ce.sacFace] = deal(NaN);
+        [ce.sacLeft] = deal(NaN);
+        [ce.sacAmp] = deal(NaN);
         for e = 1:nCut, ce(e).cutFace = cutIsF(e); end
         evs = [evs, ce];
     end
@@ -803,6 +817,8 @@ for mi = 1:numel(MV)
         [se.isFace] = deal(NaN); [se.isiPre] = deal(NaN);
         if usePrevIsFace, [se.prevIsFace] = deal(NaN); end
         [se.cutFace] = deal(NaN); [se.sacFace] = deal(NaN);
+        [se.sacLeft] = deal(NaN);
+        [se.sacAmp] = deal(NaN);
         for e = 1:nSac, se(e).sacFace = sacIsF(e); end
         evs = [evs, se];
     end
@@ -829,6 +845,11 @@ for mi = 1:numel(MV)
 
     fixTerms = {'1','isFace'};
     if usePrev,   fixTerms{end+1} = 'prevIsFace'; end
+    if numel(unique(ev.sacLeft)) > 1, fixTerms{end+1} = 'sacLeft'; end   % leftward vs rightward incoming saccade
+    sacAmpSplineDf = 5;   % B-spline df for incoming saccade amplitude (Dimigen & Ehinger 2021)
+    if ~isempty(sacAmpSplineDf) && nEv > 4*sacAmpSplineDf && numel(unique(ev.sacAmp)) > sacAmpSplineDf
+        fixTerms{end+1} = sprintf('spl(sacAmp,%d)', sacAmpSplineDf);
+    end
     if useSpline, fixTerms{end+1} = sprintf('spl(isiPre,%d)', isiSplineDf); end
     if ~splitFixationByFace
         fixTerms(strcmp(fixTerms,'isFace')) = [];
@@ -929,6 +950,7 @@ for mi = 1:numel(MV)
     iCut     = find(contains(pn, 'intercept') & startsWith(pe, 'cut'));
     iCutFace = find(strcmp(pn, 'cutface'), 1);
     iSacFace = find(strcmp(pn, 'sacface'), 1);
+    iSacL    = find(strcmp(pn, 'sacleft') & isFix, 1);
     if isempty(iFace)
         error(['Could not find the isFace predictor on the fixation event. ' ...
                'uf_condense returned predictors: %s (events: %s)'], ...
@@ -975,6 +997,12 @@ for mi = 1:numel(MV)
         bSF = nan(size(bF));
     end
 
+    if ~isempty(iSacL) && iSacL <= nBetaPred
+        bSL = squeeze(ufr.beta(:,:,iSacL));
+    else
+        bSL = nan(size(bF));
+    end
+
     % Per-kernel weights: pool each kernel by ITS OWN effective sample size,
     % not the fixation balance. Face contrasts use the smaller of the two
     % label cells; intercepts use the event count.
@@ -982,15 +1010,16 @@ for mi = 1:numel(MV)
     wCut  = nCut;                                    % cut intercept
     wCutF = min(sum(cutIsF==1), sum(cutIsF==0));     % cut face contrast
     wSacF = min(sum(sacIsF==1), sum(sacIsF==0));     % saccade face contrast
+    wSacL = min(sum(ev.sacLeft==1), sum(ev.sacLeft==0)); % fixation left/right contrast
 
     if isempty(accFace)
         Z = zeros(size(bF));
-        accFace = Z; accInt = Z; accPrev = Z; accCut = Z; accCutF = Z; accSacF = Z;
+        accFace = Z; accInt = Z; accPrev = Z; accCut = Z; accCutF = Z; accSacF = Z; accSacL = Z;
     end
     % keep every accumulator (and rerpT) on the common length
     L = min(size(accFace,2), size(bF,2));
     accFace = accFace(:,1:L); accInt = accInt(:,1:L); accPrev = accPrev(:,1:L);
-    accCut  = accCut(:,1:L);  accCutF = accCutF(:,1:L); accSacF = accSacF(:,1:L);
+    accCut  = accCut(:,1:L);  accCutF = accCutF(:,1:L); accSacF = accSacF(:,1:L); accSacL = accSacL(:,1:L);
     rerpT   = rerpT(1:L);
     % Add each kernel only when it is finite for THIS movie. A movie whose
     % cuts/saccades cannot be face-split contributes NaN there; skipping it
@@ -1002,6 +1031,7 @@ for mi = 1:numel(MV)
     [accCut, wCutS ] = addKernel(accCut,  wCutS,  bC(:,1:L),  wCut);
     [accCutF,wCutFS] = addKernel(accCutF, wCutFS, bCF(:,1:L), wCutF);
     [accSacF,wSacFS] = addKernel(accSacF, wSacFS, bSF(:,1:L), wSacF);
+    [accSacL,wSacLS] = addKernel(accSacL, wSacLS, bSL(:,1:L), wSacL);
 end
 
 assert(wFaceS > 0, 'No movie produced a usable fixation fit.');
@@ -1011,6 +1041,7 @@ betaPrev    = safeDiv(accPrev, wPrevS);
 betaCut     = safeDiv(accCut,  wCutS);
 betaCutFace = safeDiv(accCutF, wCutFS);
 betaSacFace = safeDiv(accSacF, wSacFS);
+betaSacL    = safeDiv(accSacL, wSacLS);
 end
 
 % -------------------------------------------------------------------------

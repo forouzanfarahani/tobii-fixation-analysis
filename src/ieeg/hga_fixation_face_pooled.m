@@ -32,7 +32,7 @@ faceDir  = 'D:\Data\eyetracking_data\face_fix';
 outDir   = 'D:\Data\eyetracking_data\ieeg_hga_face';
 
 %% Settings -----------------------------------------------------------------
-subID       = 'NY969';
+subID       = 'NY960';
 block       = 2;
 movies      = [1 2 3];            % POOL these movies (vector)        
 referencing = 'bipolar';     %  'monopolar' | 'median' (CMR) | 'bipolar' | 'laplacian'
@@ -71,8 +71,8 @@ nPerm       = 1000;
 clusterAlpha= 0.05;
 minTrials   = 10;
 
-taskDir = fullfile(baseDir, subID, 'tasks', sprintf('%s_FilmFest_Block%d-ECoG', subID, block));
-%taskDir = fullfile(baseDir, subID, 'tasks', sprintf('%s_FilmFest_Block1-ECoG', subID));
+%taskDir = fullfile(baseDir, subID, 'tasks', sprintf('%s_FilmFest_Block%d-ECoG', subID, block));
+taskDir = fullfile(baseDir, subID, 'tasks', sprintf('%s_FilmFest_Block1-ECoG', subID));
 if ~exist(outDir,'dir'), mkdir(outDir); end
 poolTag = sprintf('b%d_m%s_%s_%s', block, strjoin(string(movies),'-'), referencing, epochMode);
 
@@ -89,8 +89,8 @@ for mi = 1:numel(movies)
     [startSec, endSec, info] = loadMovieWindow(timesDir, subID, block, movieNum);
     fprintf('window [%.1f, %.1f] s (%.1f s)\n', startSec, endSec, info.durationSec);
 
-    edfName = sprintf('%s_FilmFest_Block%d.EDF', subID, block);
-    %edfName = sprintf('%s_FilmFest_Block1&2&3.EDF', subID);
+    %edfName = sprintf('%s_FilmFest_Block%d.EDF', subID, block);
+    edfName = sprintf('%s_FilmFest_Block1&2&3.EDF', subID);
     edfPath = fullfile(taskDir, edfName);
     if exist(edfPath,'file') ~= 2
         hits = dir(fullfile(taskDir, '**', edfName));
@@ -120,6 +120,10 @@ for mi = 1:numel(movies)
         assert(any(baseMask), 'baseWin does not overlap epochWin.');
         FACE = repmat({zeros(0,nT)}, 1, numel(channels));
         NON  = repmat({zeros(0,nT)}, 1, numel(channels));
+        FACEDX = repmat({zeros(0,1)}, 1, numel(channels));   % incoming-saccade dx per epoch
+        NONDX  = repmat({zeros(0,1)}, 1, numel(channels));
+        FACEA  = repmat({zeros(0,1)}, 1, numel(channels));   % incoming-saccade amplitude per epoch
+        NONA   = repmat({zeros(0,1)}, 1, numel(channels));
         fprintf('Anatomy -> %d raw contacts -> %d channels under "%s".\n', ...
             numel(wantRaw), numel(channels), referencing);
     else
@@ -150,6 +154,13 @@ for mi = 1:numel(movies)
     onsetTobiiUs = median(double(F.start_tobii_us) - F.onset_s*1e6);
     edfSec = tobiiToEDF(double(F.start_tobii_us), startSec, onsetTobiiUs, fs);
     locIdx = round((edfSec - D.t(1)) * fs) + 1;
+    % --- incoming saccade per fixation (added): vector from the immediately
+    %     preceding fixation in time; sign(dx)=left/right, hypot=amplitude.
+    [~, tord] = sort(locIdx);
+    xt = double(F.x(tord)); yt = double(F.y(tord));
+    sacDx = nan(height(F),1); sacDy = nan(height(F),1);
+    sacDx(tord) = [NaN; diff(xt)]; sacDy(tord) = [NaN; diff(yt)];
+    sacAmp = hypot(sacDx, sacDy);   % NaN for the first fixation of the movie
     if strcmpi(epochMode,'dwell')
         % group consecutive same-condition, spatially-close fixations into a
         % gaze bout; the event is the FIRST fixation onset of the bout.
@@ -157,7 +168,8 @@ for mi = 1:numel(movies)
         on = locIdx(kk); du = round(double(F.dur_ms(kk))/1000*fs); lab = double(onFace(kk));
         xx = double(F.x(kk)); yy = double(F.y(kk));
         maxGapS = round(dwellMaxGapMs/1000*fs);
-        faceIdx = []; nonIdx = []; i0 = 1; nkk = numel(kk);
+        faceIdx = []; nonIdx = []; faceDxPM = []; nonDxPM = []; faceAmpPM = []; nonAmpPM = [];
+        i0 = 1; nkk = numel(kk);
         while i0 <= nkk
             j = i0;
             while j+1 <= nkk
@@ -165,13 +177,20 @@ for mi = 1:numel(movies)
                 near = hypot(xx(j+1)-xx(j), yy(j+1)-yy(j)) <= dwellRadiusPx;
                 if lab(j+1)==lab(i0) && near && gap>=0 && gap<=maxGapS, j=j+1; else, break; end
             end
-            if lab(i0)==1, faceIdx(end+1,1)=on(i0); else, nonIdx(end+1,1)=on(i0); end %#ok<AGROW>
+            row0 = kk(i0);   % original F row of the bouts first fixation
+            if lab(i0)==1
+                faceIdx(end+1,1)=on(i0); faceDxPM(end+1,1)=sacDx(row0); faceAmpPM(end+1,1)=sacAmp(row0); %#ok<AGROW>
+            else
+                nonIdx(end+1,1)=on(i0);  nonDxPM(end+1,1)=sacDx(row0);  nonAmpPM(end+1,1)=sacAmp(row0);  %#ok<AGROW>
+            end
             i0 = j+1;
         end
         fprintf('dwells: %d face, %d non (from %d fixations)\n', numel(faceIdx), numel(nonIdx), nkk);
     else
-        faceIdx = locIdx(keepF & onFace);
-        nonIdx  = locIdx(keepF & ~onFace);
+        fMask = keepF & onFace;   nMask = keepF & ~onFace;
+        faceIdx = locIdx(fMask);  nonIdx = locIdx(nMask);
+        faceDxPM = sacDx(fMask);  nonDxPM = sacDx(nMask);
+        faceAmpPM = sacAmp(fMask); nonAmpPM = sacAmp(nMask);
         fprintf('fixations: %d on-face, %d non-face\n', numel(faceIdx), numel(nonIdx));
     end
     perMovie(mi) = struct('movie',movieNum,'nFace',numel(faceIdx),'nNon',numel(nonIdx));
@@ -181,9 +200,11 @@ for mi = 1:numel(movies)
         sig = data(keepIdx(kc), :);
         if all(~isfinite(sig)), continue; end
         hga = computeHGA(sig, fs, 'freqs', hgaFreqs, 'filterDur', filterDur, 'bandNorm', bandNorm);
-        [faceEp, nonEp] = epochHGA(hga, faceIdx, nonIdx, win, baseMask, baselineMode);
+        [faceEp, nonEp, bInfo] = epochHGA(hga, faceIdx, nonIdx, win, baseMask, baselineMode);
         FACE{kc} = [FACE{kc}; faceEp];   %#ok<AGROW>  normalized within THIS movie
         NON{kc}  = [NON{kc};  nonEp];    %#ok<AGROW>
+        FACEDX{kc} = [FACEDX{kc}; faceDxPM(bInfo.okA)]; NONDX{kc} = [NONDX{kc}; nonDxPM(bInfo.okB)]; %#ok<AGROW>
+        FACEA{kc}  = [FACEA{kc};  faceAmpPM(bInfo.okA)]; NONA{kc}  = [NONA{kc};  nonAmpPM(bInfo.okB)]; %#ok<AGROW>
     end
 end
 assert(~isempty(channels), 'No movies processed.');
@@ -194,6 +215,10 @@ fprintf('\nPOOLED: %d on-face, %d non-face fixations across %d movie(s)\n', ...
 %% ---- PASS 2: contrast + cluster test on the POOLED epochs ----------------
 results = struct('channel',{},'tt',{},'faceMean',{},'faceSem',{}, ...
     'nonMean',{},'nonSem',{},'diff',{},'clusters',{},'nFace',{},'nNon',{}, ...
+    'leftMean',{},'rightMean',{},'clustersLR',{},'nLeft',{},'nRight',{}, ...
+    'diffFaceMatched',{},'clustersFaceMatched',{},'nFaceMatched',{},'nNonMatched',{}, ...
+    'diffFaceAmpMatched',{},'clustersFaceAmpMatched',{},'nFaceAmpMatched',{},'nNonAmpMatched',{}, ...
+    'pctLeftFace',{},'pctLeftNon',{},'ampFace',{},'ampNon',{}, ...
     'srcContacts',{},'anatGroup',{},'anatStr',{});
 
 for kc = 1:numel(channels)
@@ -223,9 +248,65 @@ for kc = 1:numel(channels)
     fprintf('%-10s [%-4s] face n=%d, non n=%d - %d sig cluster(s)\n', ...
         channels{kc}, anatGroup, size(faceEp,1), size(nonEp,1), nSig);
 
+    % ===================== SACCADE DIRECTION (added) =====================
+    fdx = FACEDX{kc}; ndx = NONDX{kc}; fam = FACEA{kc}; nam = NONA{kc};
+    vF = isfinite(fdx); vN = isfinite(ndx);
+    pctLeftFace = 100*mean(fdx(vF) < 0); pctLeftNon = 100*mean(ndx(vN) < 0);
+    ampFace = median(fam(vF)); ampNon = median(nam(vN));
+    % OWN CONTRAST: leftward vs rightward incoming saccade (face+non pooled)
+    allEp = [faceEp; nonEp]; allDx = [fdx; ndx]; vAll = isfinite(allDx);
+    leftEp = allEp(vAll & allDx < 0, :); rightEp = allEp(vAll & allDx >= 0, :);
+    if size(leftEp,1) >= minTrials && size(rightEp,1) >= minTrials
+        clLR = clusterPermTest(leftEp, rightEp, nPerm, clusterAlpha);
+        leftMean = mean(leftEp,1); rightMean = mean(rightEp,1);
+    else
+        clLR = struct('range',{},'mass',{},'p',{});
+        leftMean = nan(1,numel(tt)); rightMean = nan(1,numel(tt));
+    end
+    nLeft = size(leftEp,1); nRight = size(rightEp,1);
+    % face vs non MATCHED on direction (equal face/non within L and within R)
+    rng(1);
+    fL = find(vF & fdx < 0); fR = find(vF & fdx >= 0);
+    nL = find(vN & ndx < 0); nR = find(vN & ndx >= 0);
+    kL = min(numel(fL),numel(nL)); kR = min(numel(fR),numel(nR));
+    selF = [fL(randperm(numel(fL),kL)); fR(randperm(numel(fR),kR))];
+    selN = [nL(randperm(numel(nL),kL)); nR(randperm(numel(nR),kR))];
+    faceEpM = faceEp(selF,:); nonEpM = nonEp(selN,:);
+    if size(faceEpM,1) >= minTrials && size(nonEpM,1) >= minTrials
+        clFM = clusterPermTest(faceEpM, nonEpM, nPerm, clusterAlpha);
+        diffFaceMatched = mean(faceEpM,1) - mean(nonEpM,1);
+    else
+        clFM = struct('range',{},'mass',{},'p',{}); diffFaceMatched = nan(1,numel(tt));
+    end
+    % face vs non MATCHED on incoming-saccade AMPLITUDE (5 quantile bins)
+    rng(2);
+    qe = prctile([fam(vF); nam(vN)], linspace(0,100,6)); qe(1) = -inf; qe(end) = inf;
+    selFa = []; selNa = [];
+    for bb = 1:5
+        fb = find(vF & fam >= qe(bb) & fam < qe(bb+1));
+        nb = find(vN & nam >= qe(bb) & nam < qe(bb+1));
+        kb = min(numel(fb), numel(nb));
+        if kb == 0, continue; end
+        selFa = [selFa; fb(randperm(numel(fb),kb))]; selNa = [selNa; nb(randperm(numel(nb),kb))]; %#ok<AGROW>
+    end
+    faceEpA = faceEp(selFa,:); nonEpA = nonEp(selNa,:);
+    if size(faceEpA,1) >= minTrials && size(nonEpA,1) >= minTrials
+        clFA = clusterPermTest(faceEpA, nonEpA, nPerm, clusterAlpha);
+        diffFaceAmpMatched = mean(faceEpA,1) - mean(nonEpA,1);
+    else
+        clFA = struct('range',{},'mass',{},'p',{}); diffFaceAmpMatched = nan(1,numel(tt));
+    end
+    fprintf('    sac-dir | %.0f%%L face vs %.0f%%L non | amp %.0f vs %.0f px | L-vs-R %d sig | dir-matched %d sig | amp-matched %d sig\n', ...
+        pctLeftFace, pctLeftNon, ampFace, ampNon, sum([clLR.p]<0.05), sum([clFM.p]<0.05), sum([clFA.p]<0.05));
+    % =====================================================================
+
     results(end+1) = struct('channel',channels{kc},'tt',tt,'faceMean',faceMean, ...
         'faceSem',faceSem,'nonMean',nonMean,'nonSem',nonSem,'diff',dff, ...
         'clusters',cl,'nFace',size(faceEp,1),'nNon',size(nonEp,1), ...
+        'leftMean',leftMean,'rightMean',rightMean,'clustersLR',clLR,'nLeft',nLeft,'nRight',nRight, ...
+        'diffFaceMatched',diffFaceMatched,'clustersFaceMatched',clFM,'nFaceMatched',size(faceEpM,1),'nNonMatched',size(nonEpM,1), ...
+        'diffFaceAmpMatched',diffFaceAmpMatched,'clustersFaceAmpMatched',clFA,'nFaceAmpMatched',size(faceEpA,1),'nNonAmpMatched',size(nonEpA,1), ...
+        'pctLeftFace',pctLeftFace,'pctLeftNon',pctLeftNon,'ampFace',ampFace,'ampNon',ampNon, ...
         'srcContacts',{src},'anatGroup',anatGroup,'anatStr',anatStr); %#ok<SAGROW>
 
     fh = plotHGAContrast(channels{kc}, subID, poolTag, referencing, ...
