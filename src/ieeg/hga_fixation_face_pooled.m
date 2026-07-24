@@ -32,10 +32,10 @@ faceDir  = 'D:\Data\eyetracking_data\face_fix';
 outDir   = 'D:\Data\eyetracking_data\ieeg_hga_face';
 
 %% Settings -----------------------------------------------------------------
-subID       = 'NY960';
+subID       = 'NY969';
 block       = 2;
 movies      = [1 2 3];            % POOL these movies (vector)        
-referencing = 'wmref';     %  'monopolar' | 'median' (CMR) | 'bipolar' | 'laplacian'
+referencing = 'bipolar';     %  'monopolar' | 'median' (CMR) | 'bipolar' | 'laplacian'
 wmRefMap    = {};          % {shank, WMcontact}; auto-built from coordFile if left empty
 applyNotch  = true;
 closeFigures= true;
@@ -45,7 +45,7 @@ anatTargets    = {'HPC','PHG','ENT','AMY', 'FUS'};
 anatPctThr     = 50;
 anatRequireTop = true;
 anatHemi       = 'both';
-coordFile      = fullfile(baseDir, subID, 'anatomy', 'coordinates.xlsx');
+coordFile      = fullfile('D:\Data\eyetracking_data\dk_d3_T1-based', subID, 'coordinates.csv');
 
 % --- epoching -------------------------------------------------------------
 epochWin    = [-0.5 1.5];
@@ -71,8 +71,8 @@ nPerm       = 1000;
 clusterAlpha= 0.05;
 minTrials   = 10;
 
-%taskDir = fullfile(baseDir, subID, 'tasks', sprintf('%s_FilmFest_Block%d-ECoG', subID, block));
-taskDir = fullfile(baseDir, subID, 'tasks', sprintf('%s_FilmFest_Block1-ECoG', subID));
+taskDir = fullfile(baseDir, subID, 'tasks', sprintf('%s_FilmFest_Block%d-ECoG', subID, block));
+%taskDir = fullfile(baseDir, subID, 'tasks', sprintf('%s_FilmFest_Block1-ECoG', subID));
 if ~exist(outDir,'dir'), mkdir(outDir); end
 poolTag = sprintf('b%d_m%s_%s_%s', block, strjoin(string(movies),'-'), referencing, epochMode);
 
@@ -89,8 +89,8 @@ for mi = 1:numel(movies)
     [startSec, endSec, info] = loadMovieWindow(timesDir, subID, block, movieNum);
     fprintf('window [%.1f, %.1f] s (%.1f s)\n', startSec, endSec, info.durationSec);
 
-    %edfName = sprintf('%s_FilmFest_Block%d.EDF', subID, block);
-    edfName = sprintf('%s_FilmFest_Block1&2.EDF', subID);
+    edfName = sprintf('%s_FilmFest_Block%d.EDF', subID, block);
+    %edfName = sprintf('%s_FilmFest_Block1&2&3.EDF', subID);
     edfPath = fullfile(taskDir, edfName);
     if exist(edfPath,'file') ~= 2
         hits = dir(fullfile(taskDir, '**', edfName));

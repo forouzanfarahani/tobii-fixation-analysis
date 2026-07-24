@@ -55,7 +55,7 @@ mtlTargets    = {'HPC','AMY','PHG','ENT'};   % the face-contrast contacts
 anatPctThr     = 50;
 anatRequireTop = true;
 anatHemi       = 'both';
-coordFile      = fullfile(baseDir, subID, 'anatomy', 'coordinates.xlsx');
+coordFile      = fullfile('D:\Data\eyetracking_data\dk_d3_T1-based', subID, 'coordinates.csv');
 
 % --- epoching -------------------------------------------------------------
 % Wider than the face script. A post-saccadic visual response can run several

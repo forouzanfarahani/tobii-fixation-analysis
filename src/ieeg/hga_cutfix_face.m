@@ -147,7 +147,7 @@ assert(maxSacLatency <= minShotDur, ...
     ['maxSacLatency (%.2f s) must be <= minShotDur (%.2f s), or two nearby ' ...
      'cuts can compete for the same saccade.'], maxSacLatency, minShotDur);
 taskDir   = fullfile(baseDir, subID, 'tasks', sprintf('%s_FilmFest_Block%d-ECoG', subID, block));
-coordFile = fullfile(baseDir, subID, 'anatomy', 'coordinates.xlsx');
+coordFile = fullfile('D:\Data\eyetracking_data\dk_d3_T1-based', subID, 'coordinates.csv');
 
 %% ==========================================================================
 %  Per movie: HGA + cut-selected fixations

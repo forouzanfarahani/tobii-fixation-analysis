@@ -221,7 +221,7 @@ if ~exist(outDir,'dir'), mkdir(outDir); end
 %  =========================================================================
 %taskDir = fullfile(baseDir, subID, 'tasks', sprintf('%s_FilmFest_Block%d-ECoG', subID, block));
 taskDir = fullfile(baseDir, subID, 'tasks', sprintf('%s_FilmFest_Block1-ECoG', subID));
-coordFile = fullfile(baseDir, subID, 'anatomy', 'coordinates.xlsx');
+coordFile = fullfile('D:\Data\eyetracking_data\dk_d3_T1-based', subID, 'coordinates.csv');
 
 MV = struct('movieNum',{},'hga',{},'ev',{},'cutLat',{},'cutIsF',{},'cutCat',{}, ...
             'sacLat',{},'sacIsF',{}, ...

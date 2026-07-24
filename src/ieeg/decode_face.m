@@ -125,7 +125,7 @@ assert(preWin(2) <= postWin(1), ...
 if ~exist(outDir,'dir'), mkdir(outDir); end
 
 taskDir   = fullfile(baseDir, subID, 'tasks', sprintf('%s_FilmFest_Block%d-ECoG', subID, block));
-coordFile = fullfile(baseDir, subID, 'anatomy', 'coordinates.xlsx');
+coordFile = fullfile('D:\Data\eyetracking_data\dk_d3_T1-based', subID, 'coordinates.csv');
 
 %% ==========================================================================
 %  Per movie: HGA + fixation epochs

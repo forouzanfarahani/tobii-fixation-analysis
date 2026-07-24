@@ -60,7 +60,7 @@ anatTargets    = {'HPC','AMY','PHG','ENT'};
 anatPctThr     = 50;
 anatRequireTop = true;
 anatHemi       = 'both';
-coordFile      = fullfile(baseDir, subID, 'anatomy', 'coordinates.xlsx');
+coordFile      = fullfile('D:\Data\eyetracking_data\dk_d3_T1-based', subID, 'coordinates.csv');
 
 epochWin    = [-0.5 0.5];
 baseWin     = [-0.3 -0.05];       % the window under suspicion; kept as-is so

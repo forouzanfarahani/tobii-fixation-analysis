@@ -65,7 +65,7 @@ anatPctThr     = 50;                 % min % of the contact inside the region.
                                      % NY961; 80 drops A1, B'4, D4.
 anatRequireTop = true;               % region must be the LARGEST assignment
 anatHemi       = 'both';             % 'both' | 'left' | 'right'
-coordFile      = fullfile(baseDir, subID, 'anatomy', 'coordinates.xlsx');
+coordFile      = fullfile('D:\Data\eyetracking_data\dk_d3_T1-based', subID, 'coordinates.csv');
 
 % --- epoching -------------------------------------------------------------
 epochWin    = [-0.5 0.5];         % s around fixation onset (must cover baseWin)
