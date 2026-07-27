@@ -704,8 +704,28 @@ save(outMat, 'betaFace','betaInt','betaPrev','betaCut','betaCutFace','betaSacFac
     'modelCut','modelSaccade','cutTypes', ...
     'splitCutByFace','splitSaccadeByFace','splitFixationByFace','splitCutByScene', ...
     'maxCutToSac','minCutToSac','maxSacToFix', ...
-    'maxPrevGapSec','nFaceTot','nNonTot','movies','ambiguousMode');
+    'maxPrevGapSec','nFaceTot','nNonTot','movies','ambiguousMode', '-v7');
 fprintf('Saved -> %s\n', outMat);
+
+% --- guarantee bootstrap bands persist ------------------------------------
+% A long nBoot run must never be lost. The combined save above has been seen
+% to write EMPTY bootBand* fields (2026-07 incident) even though the bands
+% were present in the workspace. So: (1) verify the main file kept them and
+% rescue via -append if not, and (2) always write a dedicated sidecar with a
+% fresh save (only numeric arrays; the operation that reliably persisted the
+% NY931 bands). Downstream code should prefer the sidecar.
+if ~isempty(bootBandFace)
+    chk = load(outMat, 'bootBandFace');
+    if isempty(chk.bootBandFace)
+        warning('unfold_cascade_face:bootSave', ...
+            'Combined save dropped bootstrap bands; rewriting via -append.');
+        save(outMat, 'bootBandFace','bootBandCut','bootBandSac', '-append');
+    end
+    bootFile = fullfile(outDir, [stem '_bootbands.mat']);
+    save(bootFile, 'bootBandFace','bootBandCut','bootBandSac', ...
+         'rerpT','channels','betaFace', '-v7');
+    fprintf('Bootstrap bands -> %s\n', bootFile);
+end
 
 %% ======================= local functions ================================
 function v = getCol(T, name)
