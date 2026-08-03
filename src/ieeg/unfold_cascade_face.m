@@ -63,10 +63,10 @@ cutDir   = 'D:\Data\Scene Cuts';                  % updated_block_<B>_movie_<M>.
 outDir   = 'D:\Data\eyetracking_data\ieeg_hga_unfold_face';
 
 %% Settings -----------------------------------------------------------------
-subID       = 'NY960';
+subID       = 'NY961';
 block       = 2;
-movies      = [1 2 3];                  % vector to pool once more movies are labelled
-referencing = 'wmref';     %  'monopolar' | 'median' (CMR) | 'bipolar' | 'laplacian'
+movies      = [1 2 3 4 5];                  % vector to pool once more movies are labelled
+referencing = 'bipolar';     %  'monopolar' | 'median' (CMR) | 'bipolar' | 'laplacian'
 wmRefMap    = {};          % {shank, WMcontact}; auto-built from coordFile if left empty
 applyNotch  = true;
 
@@ -108,6 +108,55 @@ modelSaccade = false;   % kernel for the saccade, t=0 at saccade onset.
                         % ordering check afterwards.
                         % (fixation is always modelled)
 
+% --- how the movies are combined ------------------------------------------
+concatMovies = true;    % TRUE  = splice movies 1..N into one continuous
+                        %         recording, shift every latency by that
+                        %         movie's offset, and fit the design ONCE.
+                        % FALSE = legacy: fit each movie separately and
+                        %         average the betas weighted by trial count.
+                        %
+                        % WHY THIS MATTERS. Under the legacy per-movie fit
+                        % every cell of every factor has to be populated
+                        % WITHIN a movie. That is fine for the two-level
+                        % isFace contrast but caps everything richer: a
+                        % 4-level fixType (face-after-face, face-after-non,
+                        % ...) has 214 face-after-face events in NY961 when
+                        % pooled, but only 167/28/19 per movie, and across the
+                        % 24-subject cohort the smallest per-movie cell runs
+                        % 0-16 -- two subjects have an EMPTY cell, so the term
+                        % goes constant and is silently dropped. Concatenating
+                        % makes the pooled cells the ones that are fitted.
+                        %
+                        % WHAT IT COSTS. One design matrix instead of three,
+                        % so XtX is the same width but built from ~3x the
+                        % samples: the Cholesky cost is unchanged, the X'X
+                        % accumulation roughly triples. Set FALSE to reproduce
+                        % any result produced before 2026-08.
+movieIntercept = true;  % add per-movie dummy predictors to the FIXATION
+                        % kernel when concatenating (movie 1 = reference).
+                        %
+                        % WHY. Movies differ in baseline HGA and in mean
+                        % fixation response. Without a movie term those
+                        % differences land in the common intercept, and since
+                        % the face PROPORTION also differs by movie (NY961:
+                        % 27%, 21%, 25%) that leaks into betaFace. With the
+                        % dummies the face contrast is adjusted for movie --
+                        % the same protection the per-movie fit gave, but now
+                        % with pooled statistical power.
+                        %
+                        % NOTE this assumes the face effect is ADDITIVE across
+                        % movies (no movie x isFace interaction). That is the
+                        % same assumption the weighted average made.
+                        % Nuisance kernels (cut, saccade) keep a single
+                        % intercept: splitting them by movie would rebuild the
+                        % per-movie problem for no scientific gain.
+seamGapSec = [];        % zero-padding inserted between spliced movies, in s.
+                        % [] = max(abs(ufWin)) + 0.1, which guarantees no
+                        % event's deconvolution window can reach across a
+                        % seam into the neighbouring movie. Gap samples get an
+                        % all-zero design row, so they contribute nothing to
+                        % X'X or X'Y.
+
 % --- where the face split goes --------------------------------------------
 % Each kernel can carry its own isFace term. Which ones you enable decides
 % what the comparison means.
@@ -116,7 +165,7 @@ splitCutByFace      = false;   % does the CUT response differ by whether the
                               % a face? This is answered BEFORE the eyes
                               % arrive, so it is about scene content rather
                               % than foveation. The novel comparison.
-splitSaccadeByFace  = true;   % does the saccade response differ? Only used
+splitSaccadeByFace  = false;   % does the saccade response differ? Only used
                               % when modelSaccade is true.
 splitFixationByFace = true;   % the familiar question: does the fixation
                               % response differ by what was foveated.
@@ -147,7 +196,8 @@ splitCutByScene = false;  % model scene changes and continuity cuts as TWO
                          % eyes went, and EVERY cut has one. So it costs no
                          % trials and shares no variance with the fixation
                          % isFace term.
-                         % NY961 movies 1-3: 34 scene changes, 52 continuity.
+                         % NY961 movies 1-3: 37 scene changes, 88 continuity
+                         % (125 cuts kept of 129 with start_time > 0).
 cutTypes     = {'cut','zoom in','zoom out'};
                         % {} = all. NOTE: a zoom is not an instantaneous
                         % onset the way a hard cut is, so pooling them under
@@ -190,6 +240,28 @@ hgaFreqs    = 70:10:150;
 filterDur   = 0.15;
 bandNorm    = 'logz';
 
+targetFs    = 512;      % downsample the EDF to this rate after notching.
+                        % [] = keep the native rate.
+                        %
+                        % WHY. The triggers are in 2048 Hz samples, so we
+                        % open the full-rate EDF and decimate in code rather
+                        % than opening the 512 Hz copy on the drive -- that
+                        % keeps one clock throughout. The notch runs first,
+                        % at 2048, where 60/120/180 Hz are well resolved.
+                        %
+                        % WHAT IT BUYS. ufWin=[-0.3 0.9] gives nBasis 2457 at
+                        % 2048 Hz and 615 at 512, so with ~11 predictors the
+                        % design goes P=27027 -> 6765. ridgeGlmfit forms a
+                        % DENSE P x P XtX: 5.8 GB -> 366 MB, and one Cholesky
+                        % gets ~64x cheaper. That is what makes nBoot=400
+                        % and parfor possible at all -- at 2048 a single
+                        % bootstrap worker needs >7 GB.
+                        %
+                        % WHAT IT COSTS. Nyquist drops to 256 Hz, so the
+                        % 70-150 Hz band still fits with headroom, but 150 Hz
+                        % now sits at 0.59 of Nyquist instead of 0.15. Verify
+                        % once against a native-rate fit before trusting it.
+
 % --- fixation selection ---------------------------------------------------
 ambiguousMode  = 'face';
 requireInMovie = true;
@@ -209,7 +281,15 @@ maxPrevGapSec  = 1.0;             % gap beyond which the previous fixation is
 % so XtX is ~0.44 GB and one Cholesky is ~134 Gflop. Budget roughly the
 % single-fit time multiplied by nBoot. Run with nBoot=0 first to see how
 % long one fit takes, then decide.
-nBoot       = 0;                  % 0 = skip (recommended for the first run)
+nBoot       = 10;                  % 0 = skip (recommended for the first run)
+
+% Parallel bootstrap. Sized by MEMORY, not by cores: each worker holds its own
+% dense P x P XtX plus a copy of MV, which at 512 Hz is roughly 0.4 GB + 0.1 GB,
+% so 6 workers sit near 3 GB of the ~22 GB MATLAB reports as available here.
+% The default profile opens 24 workers, which would not fit, so the pool is
+% always opened or resized explicitly. Set to 1 to force serial; it is ignored
+% with a warning when fs > 1024, where a single fit needs ~12 GB on its own.
+bootWorkers = 6;
 
 assert(~isempty(which('uf_designmat')), ...
     'Unfold toolbox not on the path. addpath(genpath(<unfold dir>)) first.');
@@ -219,8 +299,8 @@ if ~exist(outDir,'dir'), mkdir(outDir); end
 %% ==========================================================================
 %  Per-movie: load, HGA, fixation events
 %  =========================================================================
-%taskDir = fullfile(baseDir, subID, 'tasks', sprintf('%s_FilmFest_Block%d-ECoG', subID, block));
-taskDir = fullfile(baseDir, subID, 'tasks', sprintf('%s_FilmFest_Block1-ECoG', subID));
+taskDir = fullfile(baseDir, subID, 'tasks', sprintf('%s_FilmFest_Block%d-ECoG', subID, block));
+%taskDir = fullfile(baseDir, subID, 'tasks', sprintf('%s_FilmFest_Block1-ECoG', subID));
 coordFile = fullfile('D:\Data\eyetracking_data\dk_d3_T1-based', subID, 'coordinates.csv');
 
 MV = struct('movieNum',{},'hga',{},'ev',{},'cutLat',{},'cutIsF',{},'cutCat',{}, ...
@@ -234,21 +314,41 @@ for mi = 1:numel(movies)
     [startSec, endSec, mInfo] = loadMovieWindow(timesDir, subID, block, movieNum);
     fprintf('window [%.1f, %.1f] s (%.1f s)\n', startSec, endSec, mInfo.durationSec);
 
-    %edfName = sprintf('%s_FilmFest_Block%d.EDF', subID, block);
-    edfName = sprintf('%s_FilmFest_Block1&2.EDF', subID);
-    edfPath = fullfile(taskDir, edfName);
-    if exist(edfPath,'file') ~= 2
-        hits = dir(fullfile(taskDir, '**', edfName));
-        if isempty(hits), hits = dir(fullfile(taskDir, '**', '*.EDF')); end
-        assert(~isempty(hits), 'EDF not found: %s', edfName);
-        edfPath = fullfile(hits(1).folder, hits(1).name);
+    % Naming is not uniform across subjects -- some folders hold
+    % <sub>_FilmFest_Block2.EDF, others a single <sub>_FilmFest_BLOCK1&2.edf
+    % spanning two blocks, and most hold a decimated copy alongside the
+    % full-rate file. resolveEdfPath reads subjects.csv when there is a row
+    % for this subject/block and otherwise parses the block token out of
+    % every *.edf in the folder; it errors on ambiguity instead of taking
+    % whichever file the OS listed first.
+    if mi == 1
+        edfPath = resolveEdfPath(subID, block, 'TaskDir', taskDir);
     end
 
     % PadSec must cover the deconvolution reach so events near the movie edge
     % still have modelled support.
     padSec = max(1, max(abs(ufWin)) + 0.5);
-    D  = ieeg_common(edfPath, startSec, endSec, 'PadSec', padSec, 'ApplyNotch', applyNotch);
+    D  = ieeg_common(edfPath, startSec, endSec, 'PadSec', padSec, ...
+                     'ApplyNotch', applyNotch, 'TargetFs', targetFs);
     fs = D.fs;
+
+    % SAMPLE-RATE GUARD. Compare the trigger file's implied rate against the
+    % EDF's NATIVE rate, not the post-downsample rate -- a mismatch here
+    % means we opened the decimated copy instead of the file the triggers
+    % were built from, which is a different problem from decimating on
+    % purpose. Windowing is in seconds and survives either way, but the HGA
+    % band and every downstream latency do not.
+    fsNative = D.fsNative;
+    if isfield(mInfo,'fs') && ~isempty(mInfo.fs) && abs(mInfo.fs - fsNative) > 1
+        warning('unfold_cascade_face:fsMismatch', ...
+            ['EDF native sample rate is %g Hz but the trigger file implies ' ...
+             '%g Hz. Check that\n    %s\nis the recording the triggers ' ...
+             'were made from.'], fsNative, mInfo.fs, edfPath);
+    end
+    assert(max(hgaFreqs) < 0.45*fs, ...
+        ['HGA band reaches %g Hz but fs is %g Hz (Nyquist %g). Either this ' ...
+         'is the wrong EDF or hgaFreqs needs lowering.'], ...
+        max(hgaFreqs), fs, fs/2);
     if strcmpi(referencing,'wmref') && isempty(wmRefMap)
         wmRefMap = buildWmRefMap(coordFile, 'Labels', D.labels);
     end
@@ -542,7 +642,8 @@ fprintf('\nFitting Unfold...\n');
 [betaFace, betaInt, rerpT, betaPrev, betaCut, betaCutFace, betaSacFace, betaSacL] = ...
     fitUnfoldFace(MV, channels, fs, ufWin, ...
     ridgeLambda, isiSplineDf, usePrevIsFace, modelCut, modelSaccade, ...
-    splitCutByFace, splitSaccadeByFace, splitFixationByFace, splitCutByScene);
+    splitCutByFace, splitSaccadeByFace, splitFixationByFace, splitCutByScene, ...
+    false, concatMovies, movieIntercept, seamGapSec);
 
 %% Bootstrap CI (optional) --------------------------------------------------
 % Resamples fixations, cuts AND saccades (with replacement, within movie) and
@@ -551,60 +652,174 @@ fprintf('\nFitting Unfold...\n');
 bootBandFace = []; bootBandCut = []; bootBandSac = [];
 if nBoot > 0
     fprintf('Bootstrapping (%d iterations)...\n', nBoot);
-    rng(1);                                   % reproducible resamples
     nCh = numel(channels); nT = numel(rerpT);
     bootFace = nan(nBoot, nCh, nT);
     bootCut  = nan(nBoot, nCh, nT);
     bootSac  = nan(nBoot, nCh, nT);
+
+    % --- pre-draw every resample index, in the serial order -----------------
+    % parfor does not fix the order iterations execute in, so drawing from the
+    % RNG inside the loop would make the answer depend on worker scheduling.
+    % Everything is therefore drawn up front under a fixed seed, consuming the
+    % stream in exactly the order the old serial loop did (iteration by
+    % iteration, movie by movie, fixations then cuts then saccades). A parallel
+    % run is then bit-identical to a serial one, and to every earlier serial run
+    % with the same config. It also makes a checkpoint resume exact rather than
+    % merely equivalent: iteration b uses IDX{b} whenever it is computed.
+    rng(1);
+    nMV = numel(MV);
+    IDX = cell(nBoot,1);
     for b = 1:nBoot
-        if mod(b,20)==0, fprintf('  %d/%d\n', b, nBoot); end
-        MVb = MV;
-        for mi = 1:numel(MVb)
-            % fixations (with labels + ISI)
-            n = numel(MVb(mi).ev.lat);
-            pick = randi(n, n, 1);
-            [lb, so] = sort(MVb(mi).ev.lat(pick));
-            MVb(mi).ev.lat        = lb;
-            MVb(mi).ev.isFace     = MVb(mi).ev.isFace(pick(so));
-            MVb(mi).ev.prevIsFace = MVb(mi).ev.prevIsFace(pick(so));
-            MVb(mi).ev.sacLeft    = MVb(mi).ev.sacLeft(pick(so));
-            MVb(mi).ev.sacAmp     = MVb(mi).ev.sacAmp(pick(so));
-            ii = [NaN; diff(lb)]/MVb(mi).fs;
-            ii(isnan(ii)) = median(ii,'omitnan');
-            MVb(mi).ev.isiPre = ii;
-            % cuts (latency + face label + category): gives the cut-face
-            % kernel an honest band instead of a zero-width one
-            nc = numel(MVb(mi).cutLat);
-            if nc > 0
-                pc = randi(nc, nc, 1);
-                [cl, sc] = sort(MVb(mi).cutLat(pc));
-                MVb(mi).cutLat = cl;
-                MVb(mi).cutIsF = MVb(mi).cutIsF(pc(sc));
-                if ~isempty(MVb(mi).cutCat)
-                    MVb(mi).cutCat = MVb(mi).cutCat(pc(sc));
+        S = struct('pick',cell(1,nMV),'pc',cell(1,nMV),'ps',cell(1,nMV));
+        for mi = 1:nMV
+            nf = numel(MV(mi).ev.lat);
+            S(mi).pick = randi(nf, nf, 1);
+            nc = numel(MV(mi).cutLat);
+            if nc > 0, S(mi).pc = randi(nc, nc, 1); else, S(mi).pc = zeros(0,1); end
+            ns = numel(MV(mi).sacLat);
+            if ns > 0, S(mi).ps = randi(ns, ns, 1); else, S(mi).ps = zeros(0,1); end
+        end
+        IDX{b} = S;
+    end
+
+    % --- parallel pool, sized by memory rather than by cores -----------------
+    % Opened explicitly because the default profile on this machine starts 24
+    % workers, which at ~0.5 GB each would exhaust the ~22 GB MATLAB reports.
+    % An existing pool of the wrong size is closed rather than reused.
+    nWork = 0;
+    if bootWorkers > 1
+        if fs > 1024
+            warning('unfold_cascade_face:bootSerial', ...
+                ['fs = %g Hz: one ridge fit alone needs ~12 GB here, so the ' ...
+                 'bootstrap runs serially. Set targetFs = 512 to parallelise.'], fs);
+        else
+            try
+                pool = gcp('nocreate');
+                if ~isempty(pool) && pool.NumWorkers ~= bootWorkers
+                    fprintf('  closing existing pool (%d workers) to resize to %d\n', ...
+                            pool.NumWorkers, bootWorkers);
+                    delete(pool); pool = [];
                 end
-            end
-            % saccades likewise
-            ns = numel(MVb(mi).sacLat);
-            if ns > 0
-                ps = randi(ns, ns, 1);
-                [sl, ss] = sort(MVb(mi).sacLat(ps));
-                MVb(mi).sacLat = sl;
-                MVb(mi).sacIsF = MVb(mi).sacIsF(ps(ss));
+                if isempty(pool), pool = parpool('Processes', bootWorkers); end
+                nWork = pool.NumWorkers;
+                fprintf('  parallel bootstrap on %d workers\n', nWork);
+            catch ME
+                warning('unfold_cascade_face:noPool', ...
+                    'Could not start a parallel pool (%s); running serially.', ME.message);
+                nWork = 0;
             end
         end
-        try
-            [bF,~,~,~,~,bCF,bSF] = fitUnfoldFace(MVb, channels, fs, ufWin, ridgeLambda, ...
-                isiSplineDf, usePrevIsFace, modelCut, modelSaccade, ...
-                splitCutByFace, splitSaccadeByFace, splitFixationByFace, ...
-                splitCutByScene, true);
-            L = min(nT, size(bF,2));
-            bootFace(b,:,1:L) = bF(:,1:L);
-            if ~all(isnan(bCF(:))), bootCut(b,:,1:L) = bCF(:,1:L); end
-            if ~all(isnan(bSF(:))), bootSac(b,:,1:L) = bSF(:,1:L); end
-        catch
-            % a resample can be degenerate (e.g. all one condition); skip it
+    end
+
+    % --- crash-safe checkpointing -------------------------------------------
+    % A 1000-iteration bootstrap is hours of compute held only in RAM; if the
+    % MATLAB session dies, everything is lost (2026-07-28 incident: session
+    % died mid-run, ~0 iterations recoverable). Checkpoint every ckptEvery
+    % iterations and resume if a checkpoint for THIS exact config exists.
+    % Delete outDir/_bootckpt_<sub>_b<blk>_<ref>.mat to force a fresh run.
+    % The signature carries |v2 and the pre-concatenation back-compat clause is
+    % gone: the draw scheme changed with the pre-drawn indices above, so a v1
+    % checkpoint would be continued from a different random stream.
+    ckptEvery = 50;
+    ckptFile  = fullfile(outDir, sprintf('_bootckpt_%s_b%d_%s.mat', subID, block, referencing));
+    ckptSig   = sprintf('%s|b%d|%s|nBoot%d|nCh%d|nT%d|win%g_%g|lam%g|df%d|p%d|f%d%d%d%d|cat%d%d|v2', ...
+        subID, block, referencing, nBoot, nCh, nT, ufWin(1), ufWin(2), ridgeLambda, ...
+        isiSplineDf, usePrevIsFace, splitCutByFace, splitSaccadeByFace, ...
+        splitFixationByFace, splitCutByScene, concatMovies, movieIntercept);
+
+    bStart = 1;
+    if exist(ckptFile, 'file')
+        C = load(ckptFile);
+        if isfield(C,'sig') && strcmp(C.sig, ckptSig) && C.bDone < nBoot
+            bootFace(1:C.bDone,:,:) = C.bootFace;
+            bootCut (1:C.bDone,:,:) = C.bootCut;
+            bootSac (1:C.bDone,:,:) = C.bootSac;
+            bStart = C.bDone + 1;
+            fprintf('  resuming from checkpoint: %d/%d already done (saved %s)\n', ...
+                    C.bDone, nBoot, C.stamp);
+        elseif isfield(C,'sig') && ~strcmp(C.sig, ckptSig)
+            warning('unfold_cascade_face:ckptMismatch', ...
+                'Checkpoint exists but is for a different configuration; starting fresh.');
         end
+        C = [];
+    end
+
+    % --- the loop: serial over checkpoint chunks, parallel inside a chunk ----
+    % parfor(...,0) degrades to an ordinary serial loop, so nWork = 0 needs no
+    % separate code path. Chunking bounds how much is lost to a crash without
+    % paying the checkpoint write on every iteration.
+    tBoot = tic; nDone0 = bStart - 1;
+    b = bStart;
+    while b <= nBoot
+        bEnd  = min(b + ckptEvery - 1, nBoot);
+        chunk = b:bEnd;
+        nThis = numel(chunk);
+        idxC  = IDX(chunk);                 % sliced input: only this chunk ships
+        cF = nan(nThis, nCh, nT);
+        cC = nan(nThis, nCh, nT);
+        cS = nan(nThis, nCh, nT);
+        cErr = repmat({''}, nThis, 1);
+        parfor (j = 1:nThis, nWork)
+            % sliced outputs must be assigned on EVERY iteration, including the
+            % failure path, so the fill happens into locals and is written back
+            % unconditionally at the end of the body.
+            tF = nan(1, nCh, nT); tC = nan(1, nCh, nT); tS = nan(1, nCh, nT);
+            eMsg = '';
+            try
+                MVb = resampleMovies(MV, idxC{j});
+                [bF,~,~,~,~,bCF,bSF] = fitUnfoldFace(MVb, channels, fs, ufWin, ridgeLambda, ...
+                    isiSplineDf, usePrevIsFace, modelCut, modelSaccade, ...
+                    splitCutByFace, splitSaccadeByFace, splitFixationByFace, ...
+                    splitCutByScene, true, concatMovies, movieIntercept, seamGapSec);
+                L = min(nT, size(bF,2));
+                tF(1,:,1:L) = bF(:,1:L);
+                if ~all(isnan(bCF(:))), tC(1,:,1:L) = bCF(:,1:L); end
+                if ~all(isnan(bSF(:))), tS(1,:,1:L) = bSF(:,1:L); end
+            catch ME
+                % a resample can be degenerate (e.g. all one condition). The old
+                % code swallowed this silently, which made a bootstrap that had
+                % quietly dropped half its iterations look identical to one that
+                % had not. Record the reason and report it.
+                eMsg = ME.message;
+            end
+            cF(j,:,:) = tF; cC(j,:,:) = tC; cS(j,:,:) = tS; cErr{j} = eMsg;
+        end
+        bootFace(chunk,:,:) = cF;
+        bootCut (chunk,:,:) = cC;
+        bootSac (chunk,:,:) = cS;
+        for j = 1:nThis
+            if ~isempty(cErr{j})
+                fprintf('  ! iteration %d failed: %s\n', chunk(j), cErr{j});
+            end
+        end
+        cF = []; cC = []; cS = [];   % freed by reassignment, not CLEAR, which is
+                                     % restricted in a scope containing a parfor
+
+        ck = struct();
+        ck.bDone    = bEnd;
+        ck.sig      = ckptSig;
+        ck.stamp    = datestr(now, 'yyyy-mm-dd HH:MM:SS');
+        ck.bootFace = bootFace(1:bEnd,:,:);
+        ck.bootCut  = bootCut(1:bEnd,:,:);
+        ck.bootSac  = bootSac(1:bEnd,:,:);
+        % write to a temp file and rename, so a crash mid-save cannot leave a
+        % truncated checkpoint where a good one used to be
+        tmpCkpt = [ckptFile '.tmp'];
+        save(tmpCkpt, '-v7.3', '-nocompression', '-struct', 'ck');
+        movefile(tmpCkpt, ckptFile, 'f');
+        ck = [];                     % ~100 MB at nBoot=400
+
+        rate = toc(tBoot)/max(1, bEnd - nDone0);
+        fprintf('  %d/%d   %.1f s/iter   ~%.0f min left\n', ...
+                bEnd, nBoot, rate, rate*(nBoot-bEnd)/60);
+        b = bEnd + 1;
+    end
+
+    nBad = sum(all(all(isnan(bootFace),3),2));
+    if nBad > 0
+        warning('unfold_cascade_face:bootFailures', ...
+            '%d of %d bootstrap iterations produced no fit; the bands are built from %d.', ...
+            nBad, nBoot, nBoot-nBad);
     end
     bootBandFace = prctile(bootFace, [2.5 97.5], 1);       % 2 x chan x time
     if any(~isnan(bootCut(:))), bootBandCut = prctile(bootCut, [2.5 97.5], 1); end
@@ -691,6 +906,21 @@ if usePrevIsFace, prevTag = '_prev'; else, prevTag = ''; end
 if modelCut,     prevTag = [prevTag '_cut']; end
 if modelSaccade, prevTag = [prevTag '_sac']; end
 if splitCutByScene && modelCut, prevTag = [prevTag '_scene']; end
+if concatMovies && numel(movies) > 1
+    prevTag = [prevTag '_cat'];     % keep concatenated fits from overwriting
+    if movieIntercept               % the per-movie-pooled files, and keep the
+        prevTag = [prevTag 'mi'];   % two concatenated variants apart from each
+    end                             % other. movieIntercept changes the design,
+end                                 % so it has to change the filename: a run
+                                    % with the movie dummies off silently
+                                    % overwrote one with them on (2026-08-03).
+if ~isempty(targetFs) && targetFs > 0
+    % Same reason as _cat: a native-rate fit and a downsampled one are
+    % different results and must not share a filename. An untagged file is
+    % therefore native rate by definition, which is what every result
+    % produced before 2026-08 is.
+    prevTag = [prevTag sprintf('_fs%d', round(targetFs))];
+end
 stem = sprintf('%s_b%d_m%s_cascade_%s%s_%s', ...
     subID, block, strjoin(string(movies),'-'), splTag, prevTag, referencing);
 
@@ -703,6 +933,7 @@ save(outMat, 'betaFace','betaInt','betaPrev','betaCut','betaCutFace','betaSacFac
     'srcLab','referencing','ufWin','ridgeLambda','isiSplineDf','usePrevIsFace', ...
     'modelCut','modelSaccade','cutTypes', ...
     'splitCutByFace','splitSaccadeByFace','splitFixationByFace','splitCutByScene', ...
+    'concatMovies','movieIntercept','seamGapSec', ...
     'maxCutToSac','minCutToSac','maxSacToFix', ...
     'maxPrevGapSec','nFaceTot','nNonTot','movies','ambiguousMode', '-v7');
 fprintf('Saved -> %s\n', outMat);
@@ -725,6 +956,10 @@ if ~isempty(bootBandFace)
     save(bootFile, 'bootBandFace','bootBandCut','bootBandSac', ...
          'rerpT','channels','betaFace', '-v7');
     fprintf('Bootstrap bands -> %s\n', bootFile);
+    if exist('ckptFile','var') && exist(ckptFile,'file')
+        delete(ckptFile);
+        fprintf('Checkpoint cleared -> %s\n', ckptFile);
+    end
 end
 
 %% ======================= local functions ================================
@@ -740,8 +975,24 @@ end
 
 function [betaFace, betaInt, rerpT, betaPrev, betaCut, betaCutFace, betaSacFace, betaSacL] = fitUnfoldFace(MV, channels, fs, ufWin, ...
     ridgeLambda, isiSplineDf, usePrevIsFace, modelCut, modelSaccade, ...
-    splitCutByFace, splitSaccadeByFace, splitFixationByFace, splitCutByScene, quiet)
-% Fit per movie, then average betas across movies weighted by trial count.
+    splitCutByFace, splitSaccadeByFace, splitFixationByFace, splitCutByScene, quiet, ...
+    concatMovies, movieIntercept, seamGapSec)
+% Fit the cut/saccade/fixation cascade and return the pooled kernels.
+%
+% TWO MODES.
+%   concatMovies = false (legacy): one fit per movie, betas averaged across
+%     movies weighted by each kernel's own effective sample size. Every cell
+%     of every factor must be populated WITHIN a movie.
+%   concatMovies = true: the movies are spliced into one continuous
+%     recording, every latency shifted by that movie's sample offset, and the
+%     design fitted ONCE. Cells pool across movies. Movie identity is carried
+%     by dummy predictors on the fixation kernel (movieIntercept), so the
+%     face contrast is adjusted for movie and cannot be biased by
+%     between-movie differences in baseline or in face proportion.
+%
+% The pooling machinery below is kept in BOTH modes. With concatMovies the
+% loop runs once, so the weighted average is over a single kernel and is the
+% identity -- that is deliberate, it keeps one code path for beta extraction.
 if nargin < 7  || isempty(usePrevIsFace), usePrevIsFace = false; end
 if nargin < 8  || isempty(modelCut),      modelCut      = false; end
 if nargin < 9  || isempty(modelSaccade),  modelSaccade  = false; end
@@ -749,21 +1000,93 @@ if nargin < 10 || isempty(splitCutByFace),      splitCutByFace = false; end
 if nargin < 11 || isempty(splitSaccadeByFace),  splitSaccadeByFace = false; end
 if nargin < 12 || isempty(splitFixationByFace), splitFixationByFace = true; end
 if nargin < 13 || isempty(splitCutByScene), splitCutByScene = false; end
-if nargin < 14, quiet = false; end
+if nargin < 14 || isempty(quiet), quiet = false; end
+if nargin < 15 || isempty(concatMovies),   concatMovies   = true;  end
+if nargin < 16 || isempty(movieIntercept), movieIntercept = true;  end
+if nargin < 17 || isempty(seamGapSec),     seamGapSec = max(abs(ufWin)) + 0.1; end
 nCh = numel(channels);
 
 accFace = []; accInt = []; accPrev = []; accCut = []; accCutF = []; accSacF = []; accSacL = [];
 wFaceS = 0; wIntS = 0; wPrevS = 0; wCutS = 0; wCutFS = 0; wSacFS = 0; wSacLS = 0; rerpT = [];
 
-for mi = 1:numel(MV)
-    ev  = MV(mi).ev;
-    dat = MV(mi).hga;
-    assert(isequal(MV(mi).channels, channels), ['fitUnfoldFace: movie %d has a ' ...
-        'different channel set from the reference; pooled betas would misalign.'], mi);
+if concatMovies
+    groups = {1:numel(MV)};          % one fit over every movie
+else
+    groups = num2cell(1:numel(MV));  % legacy: one fit per movie
+end
+
+for gi = 1:numel(groups)
+    gidx = groups{gi};
+    for q = 1:numel(gidx)
+        assert(isequal(MV(gidx(q)).channels, channels), ['fitUnfoldFace: movie %d has a ' ...
+            'different channel set from the reference; pooled betas would misalign.'], gidx(q));
+    end
+    nMov     = numel(gidx);
+    movieLbl = strjoin(arrayfun(@(k) num2str(MV(k).movieNum), gidx, 'UniformOutput', false), '+');
+
+    % ---- splice the movies into one continuous recording -----------------
+    % Each movie's HGA already carries >= 1 s of real padding beyond its last
+    % event (padSec = max(1, max|ufWin|+0.5), minus the trimmed filter
+    % transient), and the seam gap adds max|ufWin| more, so no event's
+    % deconvolution window can reach data belonging to another movie. Gap
+    % samples get an all-zero design row and contribute nothing to X'X or X'Y.
+    segLen = arrayfun(@(k) size(MV(k).hga,2), gidx);
+    gapN   = round(max(0, seamGapSec) * fs);
+    offs   = cumsum([0, segLen(1:end-1) + gapN]);
+    nTot   = sum(segLen) + gapN*(nMov-1);
+    dat    = zeros(nCh, nTot, 'like', MV(gidx(1)).hga);
+    for q = 1:nMov
+        dat(:, offs(q) + (1:segLen(q))) = MV(gidx(q)).hga;
+    end
+
+    % ---- pool the event lists, shifting latencies by the movie offset ----
+    ev = struct('lat',[],'isFace',[],'prevIsFace',[],'isiPre',[],'sacLeft',[],'sacAmp',[]);
+    cutLat = []; cutIsF = []; cutCat = {}; sacLat = []; sacIsF = []; movOf = [];
+    for q = 1:nMov
+        k = gidx(q); o = offs(q); ek = MV(k).ev;
+        ev.lat        = [ev.lat;        ek.lat(:) + o];
+        ev.isFace     = [ev.isFace;     ek.isFace(:)];
+        ev.isiPre     = [ev.isiPre;     ek.isiPre(:)];
+        ev.sacLeft    = [ev.sacLeft;    ek.sacLeft(:)];
+        ev.sacAmp     = [ev.sacAmp;     ek.sacAmp(:)];
+        if isfield(ek,'prevIsFace') && ~isempty(ek.prevIsFace)
+            ev.prevIsFace = [ev.prevIsFace; ek.prevIsFace(:)];
+        else
+            ev.prevIsFace = [ev.prevIsFace; nan(numel(ek.lat),1)];
+        end
+        movOf  = [movOf;  repmat(q, numel(ek.lat), 1)];             %#ok<AGROW>
+        cutLat = [cutLat; MV(k).cutLat(:) + o];                     %#ok<AGROW>
+        cutIsF = [cutIsF; MV(k).cutIsF(:)];                         %#ok<AGROW>
+        cc = MV(k).cutCat;
+        if isempty(cc), cc = repmat({''}, numel(MV(k).cutLat), 1); end
+        cutCat = [cutCat; cc(:)];                                   %#ok<AGROW>
+        sacLat = [sacLat; MV(k).sacLat(:) + o];                     %#ok<AGROW>
+        sacIsF = [sacIsF; MV(k).sacIsF(:)];                         %#ok<AGROW>
+    end
+    % Unfold wants events in time order. Within a movie they already are, and
+    % offsets increase, so this only matters after a bootstrap resample.
+    [ev.lat, oF]  = sort(ev.lat);
+    ev.isFace     = ev.isFace(oF);     ev.prevIsFace = ev.prevIsFace(oF);
+    ev.isiPre     = ev.isiPre(oF);     ev.sacLeft    = ev.sacLeft(oF);
+    ev.sacAmp     = ev.sacAmp(oF);     movOf         = movOf(oF);
+    [cutLat, oC]  = sort(cutLat); cutIsF = cutIsF(oC); cutCat = cutCat(oC);
+    [sacLat, oS]  = sort(sacLat); sacIsF = sacIsF(oS);
 
     if numel(unique(ev.isFace)) < 2
         continue    % a bootstrap resample can lose a condition entirely
     end
+
+    % ---- movie dummy predictors (movie 1 = reference) --------------------
+    nMovD = 0;
+    if movieIntercept && nMov > 1, nMovD = nMov - 1; end
+    movDName = arrayfun(@(j) sprintf('movD%d', j), 1:nMovD, 'UniformOutput', false);
+    keepD = true(1, nMovD);
+    for j = 1:nMovD
+        keepD(j) = any(movOf == j+1) && any(movOf ~= j+1);
+    end
+    movDName = movDName(keepD);
+    movDLvl  = find(keepD) + 1;
+    nMovD    = numel(movDName);
 
     EEG = makeEEG();
     EEG.data   = dat;
@@ -793,10 +1116,11 @@ for mi = 1:numel(MV)
         if usePrevIsFace
             evs(e).prevIsFace = double(ev.prevIsFace(e));
         end
+        for j = 1:nMovD
+            evs(e).(movDName{j}) = double(movOf(e) == movDLvl(j));
+        end
     end
 
-    cutLat = MV(mi).cutLat;  cutIsF = MV(mi).cutIsF;
-    sacLat = MV(mi).sacLat;  sacIsF = MV(mi).sacIsF;
     nCut = numel(cutLat); nSac = numel(sacLat);
 
     % Cut and saccade events carry their own isFace value (from the landing
@@ -810,7 +1134,6 @@ for mi = 1:numel(MV)
         evs(e).cutFace = NaN; evs(e).sacFace = NaN;
     end
 
-    cutCat = MV(mi).cutCat;
     if splitCutByScene && ~isempty(cutCat)
         isSC = strcmp(cutCat(:)', 'scene change');
         cutTypeV = repmat({'cut_cont'}, 1, nCut);
@@ -827,7 +1150,9 @@ for mi = 1:numel(MV)
         [ce.cutFace] = deal(NaN); [ce.sacFace] = deal(NaN);
         [ce.sacLeft] = deal(NaN);
         [ce.sacAmp] = deal(NaN);
+        for j = 1:nMovD, [ce.(movDName{j})] = deal(NaN); end
         for e = 1:nCut, ce(e).cutFace = cutIsF(e); end
+        ce  = orderfields(ce, evs);
         evs = [evs, ce];
     end
     if nSac > 0
@@ -839,7 +1164,9 @@ for mi = 1:numel(MV)
         [se.cutFace] = deal(NaN); [se.sacFace] = deal(NaN);
         [se.sacLeft] = deal(NaN);
         [se.sacAmp] = deal(NaN);
+        for j = 1:nMovD, [se.(movDName{j})] = deal(NaN); end
         for e = 1:nSac, se(e).sacFace = sacIsF(e); end
+        se  = orderfields(se, evs);
         evs = [evs, se];
     end
     [~, ordE] = sort([evs.latency]);
@@ -859,8 +1186,7 @@ for mi = 1:numel(MV)
 
     usePrev = usePrevIsFace && numel(unique(ev.prevIsFace)) > 1;
     if usePrevIsFace && ~usePrev && ~quiet
-        warning('prevIsFace is constant for movie %d; dropping that term.', ...
-            MV(mi).movieNum);
+        warning('prevIsFace is constant for movies %s; dropping that term.', movieLbl);
     end
 
     fixTerms = {'1','isFace'};
@@ -871,6 +1197,7 @@ for mi = 1:numel(MV)
         fixTerms{end+1} = sprintf('spl(sacAmp,%d)', sacAmpSplineDf);
     end
     if useSpline, fixTerms{end+1} = sprintf('spl(isiPre,%d)', isiSplineDf); end
+    for j = 1:nMovD, fixTerms{end+1} = movDName{j}; end   %#ok<AGROW>
     if ~splitFixationByFace
         fixTerms(strcmp(fixTerms,'isFace')) = [];
     end
@@ -894,8 +1221,8 @@ for mi = 1:numel(MV)
             end
         end
         if splitCutByFace && ~canSplitCut && ~quiet
-            warning(['cutFace has <2 levels for movie %d; cut kernel ' ...
-                     'left unsplit.'], MV(mi).movieNum);
+            warning(['cutFace has <2 levels for movies %s; cut kernel ' ...
+                     'left unsplit.'], movieLbl);
         end
     end
 
@@ -912,7 +1239,9 @@ for mi = 1:numel(MV)
 
     cfgDesign = struct('eventtypes', {etypes}, 'formula', {forms});
     if ~quiet
-        fprintf('  movie %d design:\n', MV(mi).movieNum);
+        fprintf('  movies %s: %d fixations (%d face), %d cuts, %d saccades, %d movie dummies\n', ...
+            movieLbl, nEv, sum(ev.isFace==1), nCut, nSac, nMovD);
+        fprintf('  design:\n');
         for q = 1:numel(etypes)
             fprintf('    %-9s %s\n', etypes{q}{1}, forms{q});
         end
@@ -1054,7 +1383,7 @@ for mi = 1:numel(MV)
     [accSacL,wSacLS] = addKernel(accSacL, wSacLS, bSL(:,1:L), wSacL);
 end
 
-assert(wFaceS > 0, 'No movie produced a usable fixation fit.');
+assert(wFaceS > 0, 'No movie (or movie group) produced a usable fixation fit.');
 betaFace    = accFace / wFaceS;
 betaInt     = safeDiv(accInt,  wIntS);
 betaPrev    = safeDiv(accPrev, wPrevS);
@@ -1113,21 +1442,35 @@ catch
 end
 
 lam = lambdaMult * mean(diag(XtX));
-A   = XtX + lam * diag(double(penalize));
-[Rc,pchol] = chol(A);
+d0  = diag(XtX).';              % original diagonal, kept as a 1 x P row
+
+% Add the ridge penalty ON THE DIAGONAL, IN PLACE. Written the natural way,
+% XtX + lam*diag(double(penalize)) materialises two more dense P x P
+% matrices. At 512 Hz P is ~6,800 and each copy is 366 MB, so nobody
+% notices; at the native 2048 Hz P is ~27,000, each copy is 5.8 GB, and the
+% fit dies with "Out of memory" before it ever reaches the solve.
+XtX(1:P+1:end) = d0 + lam * double(penalize(:)).';
+[Rc,pchol] = chol(XtX);
 if pchol == 0
     betaFlat = Rc \ (Rc.' \ XtY);
 else
-    betaFlat = A \ XtY;
+    betaFlat = XtX \ XtY;
 end
+clear Rc                        % another 5.8 GB at 2048 Hz; unused below
 betaFlat = betaFlat.';
 
 betaRidge = reshape(betaFlat, nChan, nBasis, nPred);
 assert(isequal(size(betaRidge), size(betaRef)), ...
     'ridgeGlmfit: reshaped ridge beta shape ~= uf_glmfit beta shape.');
 
-epsChk = 1e-6 * mean(diag(XtX));
-beta0  = reshape(((XtX + epsChk*eye(P)) \ XtY).', nChan, nBasis, nPred);
+% Ordering check: re-solve with a negligible ridge, so beta0 should
+% reproduce uf_glmfit's beta. XtX now carries the ridge on its diagonal, so
+% restore it from d0 in place rather than forming XtX + epsChk*eye(P) --
+% eye(P) alone is 5.8 GB at 2048 Hz. mean(d0), not mean(diag(XtX)), because
+% the live diagonal is no longer the original one.
+epsChk = 1e-6 * mean(d0);
+XtX(1:P+1:end) = d0 + epsChk;
+beta0  = reshape((XtX \ XtY).', nChan, nBasis, nPred);
 denom  = max(abs(betaRef(:)));
 if denom > 0
     relErr = max(abs(beta0(:) - betaRef(:))) / denom;
@@ -1153,4 +1496,43 @@ EEG = struct('setname','unfold', 'filename','', 'filepath','', ...
     'event',struct('latency',{},'type',{}), 'urevent',struct('latency',{},'type',{}), ...
     'icawinv',[], 'icaweights',[], 'icasphere',[], 'icaact',[], ...
     'epoch',[], 'reject',struct(), 'stats',struct(), 'etc',struct());
+end
+
+
+% -------------------------------------------------------------------------
+function MVb = resampleMovies(MV, S)
+% Apply one pre-drawn bootstrap resample (S, from IDX{b}) to the per-movie
+% event lists. Split out of the loop body so the parfor stays readable and so
+% drawing the indices is cleanly separated from applying them. Events are
+% re-sorted by latency because Unfold needs a monotonic event list; every label
+% vector is reordered with the SAME permutation, so a resampled fixation keeps
+% its own isFace / sacLeft / sacAmp and gets an ISI from its new neighbours.
+MVb = MV;
+for mi = 1:numel(MVb)
+    pick = S(mi).pick;
+    [lb, so] = sort(MVb(mi).ev.lat(pick));
+    MVb(mi).ev.lat        = lb;
+    MVb(mi).ev.isFace     = MVb(mi).ev.isFace(pick(so));
+    MVb(mi).ev.prevIsFace = MVb(mi).ev.prevIsFace(pick(so));
+    MVb(mi).ev.sacLeft    = MVb(mi).ev.sacLeft(pick(so));
+    MVb(mi).ev.sacAmp     = MVb(mi).ev.sacAmp(pick(so));
+    ii = [NaN; diff(lb)]/MVb(mi).fs;
+    ii(isnan(ii)) = median(ii,'omitnan');
+    MVb(mi).ev.isiPre = ii;
+    pc = S(mi).pc;
+    if ~isempty(pc)
+        [cl, sc] = sort(MVb(mi).cutLat(pc));
+        MVb(mi).cutLat = cl;
+        MVb(mi).cutIsF = MVb(mi).cutIsF(pc(sc));
+        if ~isempty(MVb(mi).cutCat)
+            MVb(mi).cutCat = MVb(mi).cutCat(pc(sc));
+        end
+    end
+    ps = S(mi).ps;
+    if ~isempty(ps)
+        [sl, ss] = sort(MVb(mi).sacLat(ps));
+        MVb(mi).sacLat = sl;
+        MVb(mi).sacIsF = MVb(mi).sacIsF(ps(ss));
+    end
+end
 end

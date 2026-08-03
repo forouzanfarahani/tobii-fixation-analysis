@@ -1,0 +1,24 @@
+sub_id,block,task_dir,edf_file,fs_hz,movies,notes
+NY931,1,NY931_FilmFest_BLOCK1-ECoG,NY931_FilmFest_BLOCK1.EDF,,,no film_times trigger file yet - not analysable
+NY931,2,NY931_FilmFest_BLOCK2-ECoG,NY931_FilmFest_BLOCK2.EDF,,1 2 3 4 5,
+NY931,3,NY931_FilmFest_BLOCK3-ECoG,NY931_FilmFest_Part3.EDF,,,named Part3 not BLOCK3; NY931_FilmFest_BLOCK3.EDF is a 0-byte stub; no trigger file yet
+NY946,1,NY946_FilmFest_BLOCK1-ECoG,NY946_FilmFest_Block1&2.EDF,,1 2 3 4 5,combined block 1+2 recording
+NY946,2,NY946_FilmFest_BLOCK1-ECoG,NY946_FilmFest_Block1&2.EDF,,1 2 3 4 5,combined block 1+2 recording; BLOCK2-ECoG folder contains no EDF
+NY946,3,NY946_FilmFest_BLOCK3-ECoG/bak,NY946_FilmFest_Block3_512.EDF,512,1 2 3 4 5,ONLY a 512 Hz copy exists but the triggers are 2048 Hz - the sample-rate guard will fire; the one case where this actually blocks an analysable block
+NY954,1,NY954_FilmFest_BLOCK1-ECoG/bak,NY954_FilmFest_Block1_512.EDF,512,,512 Hz copy only (top-level NY954_FilmFest_Block1.EDF is a 144-byte stub); no trigger file yet
+NY954,2,NY954_FilmFest_BLOCK2-ECoG,NY954_FilmFest_Block2.EDF,,1 2 3 4 5,
+NY954,3,NY954_FilmFest_BLOCK3-ECoG,NY954_FilmFest_Block3_512.EDF,512,,512 Hz copy only; byte-identical archive also in bak/; no trigger file yet
+NY956,1,NY956_FilmFest_BLOCK1-ECoG,NY956_FilmFest_Block1&2.EDF,,,combined block 1+2 recording; no trigger file yet
+NY956,2,NY956_FilmFest_BLOCK1-ECoG,NY956_FilmFest_Block1&2.EDF,,1 2 3 4 5,combined block 1+2; BLOCK2-ECoG contains no EDF; BLOCK1&2&3_Run2-ECoG holds four 160-166 byte placeholder stubs
+NY956,3,NY956_FilmFest_BLOCK3-ECoG/bak,NY956_FilmFest_Block3_512.EDF,512,,512 Hz copy only; no trigger file yet
+NY960,1,NY960_FilmFest_BLOCK1-ECoG,NY960_FilmFest_BLOCK1&2.EDF,,,combined block 1+2 recording; no trigger file yet
+NY960,2,NY960_FilmFest_BLOCK1-ECoG,NY960_FilmFest_BLOCK1&2.EDF,,1 2 3 4 5,combined block 1+2: 4176.6 MB / 65.1 min / 261 ch at 2048 Hz; BLOCK2-ECoG contains no EDF; subject has no block 3
+NY961,1,NY961_FilmFest_BLOCK1-ECoG,NY961_FilmFest_Block1.EDF,,1 2 3 4 5,byte-identical archive copy also sits in LFP/
+NY961,2,NY961_FilmFest_BLOCK2-ECoG,NY961_FilmFest_Block2.EDF,,1 2 3 4 5,2048 Hz / 210 ch / 34.3 min - reference subject for the concatenation check
+NY961,3,NY961_FilmFest_BLOCK3-ECoG,NY961_FilmFest_Block3.EDF,,,no trigger file yet
+NY962,1,NY962_FilmFest_BLOCK1-ECoG,NY962_FilmFest_Block1.EDF,,,a 148-byte NY962_FilmFest_Block1_512.EDF stub sits alongside; no trigger file yet
+NY962,2,NY962_FilmFest_BLOCK2-ECoG,NY962_FilmFest_Block2.EDF,,1 2 3 4 5,a 148-byte NY962_FilmFest_Block2_512.EDF stub sits alongside
+NY962,3,NY962_FilmFest_BLOCK3-ECoG,NY962_FilmFest_Block3.EDF,,,no trigger file yet
+NY969,1,NY969_FilmFest_BLOCK1-ECoG,NY969_FilmFest_Block1.EDF,,,a second run exists at NY969_FilmFest_Block1_Run2-ECoG - pinned here so the two never compete; no trigger file yet
+NY969,2,NY969_FilmFest_BLOCK2-ECoG,NY969_FilmFest_Block2.EDF,,1 2 3 4 5,
+NY969,3,NY969_FilmFest_BLOCK3-ECoG,NY969_FilmFest_Block3.EDF,,,no trigger file yet

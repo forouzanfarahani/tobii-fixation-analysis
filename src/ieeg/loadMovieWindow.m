@@ -23,6 +23,16 @@ files = dir(fullfile(timesDir, pat));
 if isempty(files)
     error('loadMovieWindow:noFile', 'No file matching %s in %s', pat, timesDir);
 end
+if numel(files) > 1
+    % The trailing number in the filename is the sample rate, so a folder
+    % holding both a 2048 and a 512 trigger file matches twice and we would
+    % silently take whichever the OS listed first. movie_on_t/off_t are in
+    % SECONDS and therefore rate-invariant, so the window is fine either way,
+    % but info.fs (derived from movie_on_id) will describe the chosen file.
+    warning('loadMovieWindow:multipleMatches', ...
+        '%d files match %s; using %s. Others: %s', numel(files), pat, ...
+        files(1).name, strjoin({files(2:end).name}, ', '));
+end
 F = load(fullfile(files(1).folder, files(1).name));
 
 req = {'movie_idx','movie_on_t','movie_off_t','movie_on_id','movie_off_id'};
