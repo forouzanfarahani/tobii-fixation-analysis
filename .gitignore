@@ -21,3 +21,10 @@ Thumbs.db
 
 _to_delete/
 src/ieeg/make_figrues/*.png
+
+# --- Third-party code, not redistributed here (see external/README.md) ----
+external/ClusterFix.m
+
+# --- Working scratch ------------------------------------------------------
+*.bak_*
+partest_tmp.m

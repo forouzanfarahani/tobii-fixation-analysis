@@ -1,0 +1,6 @@
+# Normalise line endings so a Windows editor saving a file untouched does not
+# show it as modified. Everything text is stored LF in the repository.
+* text=auto
+*.m   text eol=lf
+*.csv text eol=lf
+*.md  text eol=lf
