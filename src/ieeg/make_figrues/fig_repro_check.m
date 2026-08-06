@@ -134,7 +134,7 @@ h2 = plot(axB, tRef, mNew, '--', 'Color', TEAL,  'LineWidth', 1.8);
 hold(axB,'off');
 
 xlim(axB, [-0.3 0.9]);
-ylim(axB, 'auto');
+ylim(axB, [-0.03 0.01]);
 xlabel(axB, 'time from fixation onset (s)');
 ylabel(axB, 'face minus non-face high-gamma (log-z)');
 lg = legend(axB, [h1 h2], {'per-movie, 2048 Hz','concatenated, 512 Hz'}, ...
