@@ -48,7 +48,16 @@
 %  selectContactsByAnatomy, matchRerefLabels.
 %  Requires: Unfold toolbox on the path.
 % -------------------------------------------------------------------------
-clear; clc; close all;
+% ---- batch hook -----------------------------------------------------------
+% A driver (batch_cascade_face.m) may pre-set a BATCH struct before calling
+% this script. When BATCH exists the workspace is NOT cleared, so the driver's
+% loop state survives, and the settings below are overridden further down.
+% Run interactively (no BATCH in scope) and behaviour is exactly as before.
+if ~exist('BATCH','var')
+    clear; clc; close all;
+else
+    clc; close all;
+end
 
 %% Paths --------------------------------------------------------------------
 if ismac
@@ -65,7 +74,11 @@ outDir   = 'D:\Data\eyetracking_data\ieeg_hga_unfold_face';
 %% Settings -----------------------------------------------------------------
 subID       = 'NY961';
 block       = 2;
-movies      = [1 2 3 4 5];                  % vector to pool once more movies are labelled
+movies      = [1 2 3];                % live-action only. Movies 4 and 5 are
+                                      % cartoons: see the project doc section
+                                      % 'Movies 4+5 alone: the cartoon fit'.
+                                      % Pooling them weakens betaFace where the
+                                      % effect exists and costs 3.4x the runtime.
 referencing = 'bipolar';     %  'monopolar' | 'median' (CMR) | 'bipolar' | 'laplacian'
 wmRefMap    = {};          % {shank, WMcontact}; auto-built from coordFile if left empty
 applyNotch  = true;
@@ -204,7 +217,7 @@ cutTypes     = {'cut','zoom in','zoom out'};
                         % one kernel assumes a shape they may not share.
                         % Use {'cut'} if you want the clean version.
 
-usePrevIsFace = false;             % add prevIsFace as a predictor.
+usePrevIsFace = false;            % add prevIsFace as a predictor.
                                   %
                                   % WHY. The ISI spline models WHEN the
                                   % previous fixation was, not WHAT it was.
@@ -281,7 +294,7 @@ maxPrevGapSec  = 1.0;             % gap beyond which the previous fixation is
 % so XtX is ~0.44 GB and one Cholesky is ~134 Gflop. Budget roughly the
 % single-fit time multiplied by nBoot. Run with nBoot=0 first to see how
 % long one fit takes, then decide.
-nBoot       = 10;                  % 0 = skip (recommended for the first run)
+nBoot       = 100;                  % 0 = skip (recommended for the first run)
 
 % Parallel bootstrap. Sized by MEMORY, not by cores: each worker holds its own
 % dense P x P XtX plus a copy of MV, which at 512 Hz is roughly 0.4 GB + 0.1 GB,
@@ -290,6 +303,42 @@ nBoot       = 10;                  % 0 = skip (recommended for the first run)
 % always opened or resized explicitly. Set to 1 to force serial; it is ignored
 % with a warning when fs > 1024, where a single fit needs ~12 GB on its own.
 bootWorkers = 6;
+
+% Keep the raw per-iteration bootstrap array, not just the 2.5/97.5 bands.
+% WHY. Percentile bands cannot be re-derived into anything else. Every
+% sensitivity analysis we actually care about -- subtracting each iteration's
+% own pre-window mean, a cluster-mass statistic instead of peak-picking, a
+% different CI level, pooling contacts within a shank -- needs the full
+% nBoot x nCh x nT array. Without it each of those costs another full run.
+% COST. single precision, 512 Hz, ufWin=[-0.3 0.9] -> nT=615:
+%   400 x 28ch x 615 x 4 B = 28 MB per kernel, ~83 MB per subject for all
+%   three, ~400 MB for the 8-subject batch. Cheap insurance.
+saveBootRaw = true;
+
+% ---- batch overrides ------------------------------------------------------
+% Applied AFTER every default above so a driver always wins. Only the fields
+% actually present in BATCH are touched; everything else keeps its default.
+if exist('BATCH','var') && isstruct(BATCH)
+    if isfield(BATCH,'subID'),       subID       = BATCH.subID;       end
+    if isfield(BATCH,'block'),       block       = BATCH.block;       end
+    if isfield(BATCH,'movies'),      movies      = BATCH.movies;      end
+    if isfield(BATCH,'referencing'), referencing = BATCH.referencing; end
+    if isfield(BATCH,'nBoot'),       nBoot       = BATCH.nBoot;       end
+    if isfield(BATCH,'bootWorkers'), bootWorkers = BATCH.bootWorkers; end
+    if isfield(BATCH,'saveBootRaw'), saveBootRaw = BATCH.saveBootRaw; end
+    if isfield(BATCH,'anatTargets'), anatTargets = BATCH.anatTargets; end
+    if isfield(BATCH,'ridgeLambda'), ridgeLambda = BATCH.ridgeLambda; end
+    if isfield(BATCH,'isiSplineDf'), isiSplineDf = BATCH.isiSplineDf; end
+    % These two change the DESIGN, so they also change the output filename
+    % (_prev, _scene). They were missing from this list until 2026-08-04:
+    % setting BATCH.usePrevIsFace was silently ignored, which meant the run
+    % had the SAME config and therefore the SAME stem as the previous batch
+    % and would have overwritten it. Same failure mode as movieIntercept.
+    if isfield(BATCH,'usePrevIsFace'),  usePrevIsFace  = BATCH.usePrevIsFace;  end
+    if isfield(BATCH,'splitCutByScene'),splitCutByScene= BATCH.splitCutByScene;end
+    fprintf('[batch] %s block %d movies [%s] ref %s nBoot %d\n', ...
+            subID, block, strjoin(string(movies),' '), referencing, nBoot);
+end
 
 assert(~isempty(which('uf_designmat')), ...
     'Unfold toolbox not on the path. addpath(genpath(<unfold dir>)) first.');
@@ -720,9 +769,9 @@ if nBoot > 0
     % The signature carries |v2 and the pre-concatenation back-compat clause is
     % gone: the draw scheme changed with the pre-drawn indices above, so a v1
     % checkpoint would be continued from a different random stream.
-    ckptEvery = 50;
+    ckptEvery = 25;
     ckptFile  = fullfile(outDir, sprintf('_bootckpt_%s_b%d_%s.mat', subID, block, referencing));
-    ckptSig   = sprintf('%s|b%d|%s|nBoot%d|nCh%d|nT%d|win%g_%g|lam%g|df%d|p%d|f%d%d%d%d|cat%d%d|v2', ...
+    ckptSig   = sprintf('%s|b%d|%s|nBoot%d|nCh%d|nT%d|win%g_%g|lam%g|df%d|p%d|f%d%d%d%d|cat%d%d|v3', ...
         subID, block, referencing, nBoot, nCh, nT, ufWin(1), ufWin(2), ridgeLambda, ...
         isiSplineDf, usePrevIsFace, splitCutByFace, splitSaccadeByFace, ...
         splitFixationByFace, splitCutByScene, concatMovies, movieIntercept);
@@ -956,6 +1005,21 @@ if ~isempty(bootBandFace)
     save(bootFile, 'bootBandFace','bootBandCut','bootBandSac', ...
          'rerpT','channels','betaFace', '-v7');
     fprintf('Bootstrap bands -> %s\n', bootFile);
+    if saveBootRaw && exist('bootFace','var') && ~isempty(bootFace)
+        rawFile = fullfile(outDir, [stem '_bootraw.mat']);
+        bootFaceRaw = single(bootFace);
+        bootCutRaw  = single(bootCut);
+        bootSacRaw  = single(bootSac);
+        nBootDone   = size(bootFace,1);
+        save(rawFile, 'bootFaceRaw','bootCutRaw','bootSacRaw', ...
+             'rerpT','channels','betaFace','nBootDone','ufWin', ...
+             '-v7.3','-nocompression');
+        d = dir(rawFile);
+        fprintf('Raw bootstrap array -> %s  (%.0f MB)\n', rawFile, d.bytes/1e6);
+        bootFaceRaw = []; bootCutRaw = []; bootSacRaw = [];
+    end
+    % the checkpoint is the only other copy of the raw array, so it is deleted
+    % LAST -- after the sidecar above has been written and sized.
     if exist('ckptFile','var') && exist(ckptFile,'file')
         delete(ckptFile);
         fprintf('Checkpoint cleared -> %s\n', ckptFile);
@@ -1413,10 +1477,16 @@ if ws > 0, m = acc / ws; else, m = nan(size(acc)); end
 end
 
 % -------------------------------------------------------------------------
-function EEG = ridgeGlmfit(EEG, lambdaMult, quiet)
+function EEG = ridgeGlmfit(EEG, lambdaMult, quiet, checkOrder)
 % COPIED from unfold_saccade_theta.m, with a quiet flag added so the
 % bootstrap does not print thousands of lines. Keep the two in sync.
+%
+% checkOrder gates the beta_dc ordering check near the bottom. It defaults to
+% ~quiet: ON for the single full-data fit, OFF inside the bootstrap. Defaulting
+% off the flag that is already threaded means no call site changes. See the
+% comment at the check itself for why running it per iteration was harmful.
 if nargin < 3, quiet = false; end
+if nargin < 4, checkOrder = ~quiet; end
 X = EEG.unfold.Xdc;
 Y = EEG.data.';
 P = size(X,2);
@@ -1468,17 +1538,51 @@ assert(isequal(size(betaRidge), size(betaRef)), ...
 % restore it from d0 in place rather than forming XtX + epsChk*eye(P) --
 % eye(P) alone is 5.8 GB at 2048 Hz. mean(d0), not mean(diag(XtX)), because
 % the live diagonal is no longer the original one.
-epsChk = 1e-6 * mean(d0);
-XtX(1:P+1:end) = d0 + epsChk;
-beta0  = reshape((XtX \ XtY).', nChan, nBasis, nPred);
-denom  = max(abs(betaRef(:)));
-if denom > 0
-    relErr = max(abs(beta0(:) - betaRef(:))) / denom;
-    if relErr > 5e-2
-        error(['ridgeGlmfit: reshaped solve disagrees with uf_glmfit ' ...
-               '(rel err %.2g) -> beta_dc reshape ordering is wrong.'], relErr);
-    elseif ~quiet
-        fprintf('    [ridge] ordering check OK (rel err %.1e), lambda=%.3g\n', relErr, lam);
+%
+% WHY THIS IS GATED (added after the first nBoot=400 run, 2026-08-03).
+% The check is a test of a STATIC property of the code -- whether the
+% reshape(betaFlat, nChan, nBasis, nPred) above lays the coefficients out in
+% the same order uf_glmfit does. That is either right or wrong; it cannot be
+% right on one design and wrong on the next. So it needs to run once per
+% configuration, on the full-data fit, and nowhere else.
+%
+% Running it inside the bootstrap threw away 124 of NY931's 400 refits. The
+% failures were not an ordering bug. betaRef comes from uf_glmfit, which
+% solves with lsmr -- an ITERATIVE solver that stops on a residual criterion
+% (the log shows it halting after 60-80 iterations). On a resampled design,
+% where sampling with replacement leaves some spline basis functions with
+% little support, a small residual still permits a large coefficient error
+% along the near-null directions, so betaRef is simply a loose solution
+% there. The evidence: both full-data fits passed at rel err 1.7e-03 and
+% 8.8e-04 through this same code, while the 124 failures formed a smooth
+% continuum from 0.054 to 0.67 (median 0.15) -- a convergence-quality
+% distribution, not the constant O(1) signature a wrong reshape would give.
+%
+% It was harmful in two ways. betaRidge is computed by direct Cholesky above
+% and never touches betaRef except to read its shape, so every discarded
+% iteration had a perfectly good ridge fit. And the discard was not random:
+% it selected on how ill-conditioned that particular resample was, which is
+% the same property that drives how extreme its beta is -- so the surviving
+% subsample is not the bootstrap distribution we meant to draw. The loss rate
+% also varied by subject (31% for NY931, ~4% for NY946), which would have
+% left the group with per-subject CIs built on different effective nBoot for
+% a reason having nothing to do with the data.
+%
+% Skipping it also removes a second full dense P x P solve from every
+% iteration, on top of the Cholesky we actually need.
+if checkOrder
+    epsChk = 1e-6 * mean(d0);
+    XtX(1:P+1:end) = d0 + epsChk;
+    beta0  = reshape((XtX \ XtY).', nChan, nBasis, nPred);
+    denom  = max(abs(betaRef(:)));
+    if denom > 0
+        relErr = max(abs(beta0(:) - betaRef(:))) / denom;
+        if relErr > 5e-2
+            error(['ridgeGlmfit: reshaped solve disagrees with uf_glmfit ' ...
+                   '(rel err %.2g) -> beta_dc reshape ordering is wrong.'], relErr);
+        elseif ~quiet
+            fprintf('    [ridge] ordering check OK (rel err %.1e), lambda=%.3g\n', relErr, lam);
+        end
     end
 end
 
